@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "yukimiru-client"
+version = "0.2.0"
+description = "Offline Raspberry Pi 4 sensor reader and GPIO wiring simulator"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[project.optional-dependencies]
+pi = [
+    "adafruit-circuitpython-ads1x15>=3.0.5,<4",
+    "adafruit-circuitpython-dht>=4.0.12,<5",
+    "adafruit-lgpio>=0.2.2.0,<1",
+    "gpiod>=2.2.2,<3",
+    "pyserial>=3.5,<4",
+]
+
+[project.scripts]
+yukimiru = "yukimiru.cli:entrypoint"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.11,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yukimiru"]
+
+[tool.ruff]
+line-length = 94
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["yukimiru"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

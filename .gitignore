@@ -1,9 +1,8 @@
-node_modules/
-dist/
+.venv/
+__pycache__/
+*.pyc
+.coverage
+htmlcov/
 coverage/
-playwright-report/
-test-results/
+dist/
 .DS_Store
-.env
-.env.*
-!.env.example

@@ -1,46 +1,64 @@
-# ユキミル クライアント
+# ユキミル センサー CLI
 
-DCON 2027 チームゆきだるまの屋根雪モニターです。住民・家族画面で観測値と 24・48・72 時間後の予測、自治体画面で住宅ごとの確認優先度と対応状況を確認できます。
+Raspberry Pi 4 に接続するセンサーをローカルで読み取り、開発機では同じピン割り当てと読み取り処理を使って配線・応答を再現します。実行にはネットワーク接続が不要です。
 
-## 開発
+## 開発機で試す
 
-Node.js 22.13 以上の 22 系と npm を使用します。`.nvmrc` で 22 系を指定しています。
+Python 3.13 と [uv](https://docs.astral.sh/uv/getting-started/installation/) を用意します。開発用依存関係の取得は初回のセットアップ時に行います。
 
 ```bash
 gh repo clone dcon2027-yukidaruma/yukimiru-client
 cd yukimiru-client
-nvm install
-nvm use
-npm ci
-npm run dev
+uv sync --locked
+uv run yukimiru pins
+uv run yukimiru simulate
+uv run yukimiru simulate --preset miswired --json
 ```
 
-ターミナルに表示されたローカル URL を開きます。既定のデモでは「積雪の増加」「経過観察」「観測データなし」を切り替えられます。自治体画面で変更した対応状況は同じページ内で保持され、デモシナリオの変更やページの再読み込みで初期値に戻ります。
+プリセットは `normal`（正常）、`disconnected`（未接続）、`miswired`（UART のピン逆接続）、`bad-data`（CRC 不一致・応答なし）です。`--sensor` で対象を絞り込めます。終了コードは正常が 0、読み取りや配線異常が 1、設定や引数のエラーが 2 です。
 
-デモは架空の住宅と観測値を使用します。API を接続する場合は `.env.example` を `.env.local` にコピーし、`VITE_API_BASE_URL` を設定してください。Vite はこの値を配信ファイルに埋め込むため、環境変数には公開可能な URL を入れます。API の形式は [仕様](docs/spec.md) に記載しています。
-
-## 検証
+配線や応答値を自由に変えるには、雛形を出力して編集します。たとえば `uart.pins` で `tx: 15` と `rx: 14` を指定すると、逆接続を再現できます。
 
 ```bash
-npm run format:check
-npm run lint
-npm run test:coverage
-npm run build
-npx playwright install chromium
-npm run test:e2e
+uv run yukimiru example > scenario.json
+uv run yukimiru simulate --scenario scenario.json --json
 ```
 
-整形するには `npm run format` を実行します。Linux でブラウザー用の OS パッケージも必要な場合は `npx playwright install --with-deps chromium` を使います。
+## Raspberry Pi 4 で読む
 
-E2E はビルド済みのクライアントを起動し、デスクトップ Chromium と Pixel 7 相当のモバイル Chromium で同じ操作を確認します。画面を見ながら試すには、ビルド後に `npm run test:e2e:ui` を実行し、Playwright UI で `mobile` プロジェクトを選択します。手動の確認には、開発サーバーを開いてブラウザー開発者ツールの端末モードも使えます。
+Raspberry Pi OS 64ビット版と Python 3.13 を使用します。`raspi-config` で I2C と 1-Wire を有効にし、シリアルハードウェアを有効、シリアルログインを無効にして再起動します。CLI は一般ユーザーで実行し、必要に応じて `i2c`、`gpio`、`dialout` グループを設定します。[Raspberry Pi のインターフェース設定](https://www.raspberrypi.com/documentation/computers/configuration.html#hardware-communication)
 
-カバレッジの対象は `src/` の TypeScript と TSX 全体で、statements・branches・functions・lines の4指標いずれも 80% 以上が必須です。HTML レポートは `coverage/index.html` に出力されます。
+```bash
+uv sync --locked --no-dev --extra pi
+uv run --no-sync yukimiru pins
+uv run --no-sync yukimiru read --sensor ds18b20 --json
+uv run --no-sync yukimiru read --sensor hx711_10kg --sensor hx711_5kg
+```
 
-## CI/CD
+配線前に [ピンの仕様](docs/spec.md#ピン割り当て) を確認してください。ADS1115 のアドレスと入力、DS18B20 の個体 ID、UART のポートとボーレートは `yukimiru read --help` に従って指定できます。
 
-- Pull request と `main` への push で、整形、lint、ユニット／コンポーネントテスト、型チェック、ビルド、E2E を自動実行します。
-- すべてのチェックを通過した `main` のビルドを、同じ非公開リポジトリの GitHub Releases に `preview-<コミットSHAの先頭12文字>` として配布します。配布物は E2E に使用した静的ファイルと SHA-256 チェックサムです。
-- 配布物をローカルで試す場合は、GitHub Releases から取得して解凍し、展開先を `python3 -m http.server 8000 --bind 127.0.0.1` で配信します。継続的配布の対象はデモ版です。接続先の本番サーバーが決まった時点でデプロイ先を追加できます。
-- Actions の実行結果からカバレッジと Playwright のレポートをダウンロードできます。
+ネットワークに接続できない設置先へ持ち込む場合は、同じ Raspberry Pi OS 64ビット版・Python 3.13 の準備機で依存関係を wheel に集め、リリースの wheel と一緒にコピーします。以下の例では先にリリースの wheel をカレントディレクトリへ置きます。
 
-参照元は [ユキミル要件定義 v0.3](https://github.com/dcon2027-yukidaruma/docs/blob/main/docs/specs.md) です。実装の範囲と API 契約は [クライアント仕様](docs/spec.md) を参照してください。
+```bash
+# 準備機
+python3.13 -m pip wheel --wheel-dir wheelhouse "./yukimiru_client-0.2.0-py3-none-any.whl[pi]"
+
+# 設置先
+python3.13 -m venv .venv
+.venv/bin/pip install --no-index --find-links wheelhouse "yukimiru-client[pi]==0.2.0"
+.venv/bin/yukimiru read --sensor ds18b20
+```
+
+## 検証と配布
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run pytest tests/unit --cov --cov-report=term-missing
+uv build --wheel --no-sources
+uv run pytest tests/e2e
+```
+
+Actions は Pull Request と `main` の push で整形、lint、テスト、カバレッジ、wheel ビルドを実行します。行と分岐にはそれぞれ 80% の最低基準を適用します。E2E はビルドした wheel を新しい仮想環境にインストールし、CLI プロセスの IP ソケットと DNS を禁止した状態で、配線シナリオの読み取りとエラー出力を確認します。
+
+全チェックを通過した `main` では、テスト済みの wheel と SHA-256 を非公開 GitHub Releases に自動配布します。
