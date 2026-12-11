@@ -59,6 +59,6 @@ uv build --wheel --no-sources
 uv run pytest tests/e2e
 ```
 
-Actions は Pull Request と `main` の push で整形、lint、テスト、カバレッジ、wheel ビルドを実行します。行と分岐にはそれぞれ 80% の最低基準を適用します。E2E はビルドした wheel を新しい仮想環境にインストールし、CLI プロセスの IP ソケットと DNS を禁止した状態で、配線シナリオの読み取りとエラー出力を確認します。
+Actions は Pull Request と `main` の push で整形、lint、テスト、カバレッジ、wheel ビルドを実行します。行と分岐にはそれぞれ 80% の最低基準を適用します。E2E はビルドした wheel を新しい仮想環境にインストールし、CLI プロセスの IP ソケットと DNS を禁止した状態で [GPIO のテストケース](docs/spec.md#e2e-で確認するケース) を実行します。各ケースの結果は Actions ログと `gpio-e2e-results` の JUnit XML で確認できます。
 
-全チェックを通過した `main` では、テスト済みの wheel と SHA-256 を非公開 GitHub Releases に自動配布します。
+全チェックを通過した `main` では、テスト済みの wheel と SHA-256 を GitHub Releases に自動配布します。

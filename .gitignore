@@ -4,5 +4,6 @@ __pycache__/
 .coverage
 htmlcov/
 coverage/
+reports/
 dist/
 .DS_Store

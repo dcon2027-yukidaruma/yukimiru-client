@@ -92,10 +92,17 @@ jobs:
           test_env="$RUNNER_TEMP/yukimiru-wheel-test"
           uv venv "$test_env"
           UV_OFFLINE=1 uv pip install --no-index --python "$test_env/bin/python" dist/*.whl
-          YUKIMIRU_E2E_EXE="$test_env/bin/yukimiru" uv run --locked pytest tests/e2e
+          YUKIMIRU_E2E_EXE="$test_env/bin/yukimiru" uv run --locked pytest \
+            tests/e2e --verbose --junitxml=reports/gpio-e2e.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('reports/gpio-e2e.xml') != '' }}
+        with:
+          name: gpio-e2e-results
+          path: reports/gpio-e2e.xml
+          retention-days: 14
 
   deliver:
-    name: Private wheel release
+    name: Wheel release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [checks, e2e]
     runs-on: ubuntu-24.04
