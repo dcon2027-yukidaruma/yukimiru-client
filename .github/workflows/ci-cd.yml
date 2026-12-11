@@ -94,10 +94,57 @@ jobs:
           "$test_env/bin/yukimiru" pins --json | jq -e '.uart.pins.tx.bcm == 14'
           "$test_env/bin/yukimiru" read --help | grep -F -- '--uart-baud'
 
+  pi4:
+    name: Run the candidate wheel in Raspberry Pi OS
+    needs: checks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dcon2027-yukidaruma/rpi-emulator
+          ref: 95837e354cccdc4933514d8835c954ba91aef31b
+          path: rpi-emulator
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: yukimiru-wheel
+          path: dist/
+      - name: Restore the prepared Raspberry Pi OS microSD
+        id: pi4-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pi4-ci/seed.tar
+          key: pi4-seed-v1-${{ runner.arch }}-${{ hashFiles('rpi-emulator/src/rpi_emulator/pi4_image.py', 'rpi-emulator/src/rpi_emulator/pi4_guest.py', 'rpi-emulator/Dockerfile') }}
+      - name: Prepare the Raspberry Pi OS microSD
+        working-directory: rpi-emulator
+        env:
+          PI4_SEED_DIR: ${{ github.workspace }}/.pi4-ci
+        run: sh ./scripts/start-pi4
+      - name: Cache the clean microSD for later runs
+        if: github.ref == 'refs/heads/main' && steps.pi4-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pi4-ci/seed.tar
+          key: ${{ steps.pi4-cache.outputs.cache-primary-key }}
+      - name: Exercise the wheel over virtual UART and read back the microSD
+        working-directory: rpi-emulator
+        run: |
+          wheels=(../dist/*.whl)
+          test "${#wheels[@]}" -eq 1
+          wheel="${wheels[0]}"
+          test -f "$wheel"
+          docker compose exec -T emulator /app/.venv/bin/python -m rpi_emulator.pi4_smoke \
+            --state /data/pi4 --wheel-name "${wheel##*/}" < "$wheel" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stop the Pi 4 service
+        if: always()
+        working-directory: rpi-emulator
+        run: docker compose down
+
   deliver:
     name: Wheel release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, e2e]
+    needs: [checks, e2e, pi4]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
