@@ -1,59 +1,19 @@
 # センサー CLI 仕様
 
-## ピン割り当て
-
 | センサー ID | 機器 | BCM 番号 |
 | --- | --- | --- |
-| `ads1115` | 曲げセンサ2本、RPR-220 | SDA GPIO2、SCL GPIO3 |
-| `ds18b20` | 防水温度センサ | DATA GPIO4 |
-| `uart` | 水中 IP68 超音波センサ | Pi 側 TX GPIO14、RX GPIO15 |
+| `ads1115` | 曲げセンサー2本、RPR-220 | SDA GPIO2、SCL GPIO3 |
+| `ds18b20` | 防水温度センサー | DATA GPIO4 |
+| `uart` | DFRobot SEN0598 水中超音波センサー | Pi 側 TX GPIO14、RX GPIO15 |
 | `hx711_10kg` | 10 kg ロードセル | DT GPIO5、SCK GPIO6 |
 | `hx711_5kg` | 5 kg ロードセル | DT GPIO13、SCK GPIO19 |
-| `hc_sr04` | 超音波センサ | TRIG GPIO23、ECHO GPIO24（レベル変換後） |
-| `am2302` | 温湿度センサ | DATA GPIO17 |
+| `hc_sr04` | 超音波センサー | TRIG GPIO23、ECHO GPIO24（レベル変換後） |
+| `am2302` | 温湿度センサー | DATA GPIO17 |
 
-`yukimiru pins` は BCM 番号と40ピンヘッダー上の物理番号を表示します。実機では共通 GND を取り、HC-SR04 の ECHO はレベル変換を通して GPIO24 に入れます。UART の接続とボーレートはセンサの型番と仕様で確認します。
+`yukimiru pins` で BCM 番号とヘッダーの物理番号を確認できます。ADS1115 の既定はアドレス `0x48`、曲げセンサーは A0 と A1、RPR-220 は A2 です。`--ads-address`、`--ads-channels`、`--ds-id` で対応する機器を選べます。
 
-## シナリオの形式
+SEN0598 は既定で `/dev/serial0`、115200 baud、8N1 を使い、`0x55` の要求に対する距離応答を読みます。メーカー仕様のチェックサムと 20–3000 mm の範囲を確認します。水中での実機応答は接続後に確認してください。[DFRobot の通信仕様](https://wiki.dfrobot.com/sen0598/docs/18120)
 
-`sensors` 内の各センサーに、信号線の BCM 番号を `pins`、応答値を `sample` として指定します。`pins` のキーは `yukimiru example` が出力する名称を使います。UART の `tx`、`rx` は Pi 側の信号名です。
+`yukimiru read --json` はローカルの標準出力に結果を返します。異常があっても残りのセンサーの読み取りを継続します。終了コードは成功が 0、センサー異常が 1、設定エラーが 2 です。
 
-```json
-{
-  "sensors": {
-    "uart": {
-      "pins": { "tx": 14, "rx": 15 },
-      "sample": "01 23 45 67"
-    }
-  }
-}
-```
-
-上記のように一部だけを記述したケースは、`yukimiru simulate --scenario scenario.json --sensor uart` で単独試験できます。全体を選ぶと、記述していないセンサーは未接続として報告されます。
-
-| センサー | `sample` の形式 | 表示 |
-| --- | --- | --- |
-| ADS1115 | 曲げ1・曲げ2・RPR-220 の符号付き16ビット値の配列 | カウントと電圧。ゲイン1、既定入力 A0/A1/A2 |
-| DS18B20 | `w1_slave` 相当の2行の文字列 | CRC が `YES` のとき温度 |
-| IP68 UART | 16進バイト列 | 受信バイト。既定は `/dev/serial0` と9600 baud |
-| HX711 | 符号変換前の24ビット整数 | チャネル A・ゲイン128の生カウント |
-| HC-SR04 | ECHO のパルス幅（ns） | 343 m/s を使った距離換算 |
-| AM2302 | 温度 °C・相対湿度 % の配列 | 温度と湿度 |
-
-未記載または `null` の信号線は `disconnected`、誤った BCM 番号や重複接続は `wiring_error`、`sample: null` や破損した応答は `read_error` です。異常があっても残りの選択センサーを読みます。
-
-このエミュレーターは配線ルールと読み取り・変換ロジックの開発用です。電圧、信号波形、GPIO のタイミング、実機の誤差は、センサー接続後の測定で確認します。ロードセルの重量換算には校正値、IP68 センサーの距離換算には通信仕様が必要です。
-
-製品側は Pi 上のコマンドとして実行し、標準出力へ結果を返します。試験結果を保存する場合は `--json > reading.json` でローカルファイルに出力できます。
-
-## E2E で確認するケース
-
-| 分類 | 仮想配線と応答 |
-| --- | --- |
-| 正常 | 7種類のセンサーそれぞれを指定 GPIO に接続し、CLI に表示される測定値を照合 |
-| 配線異常 | 全12信号線を1本ずつ外すか別の GPIO へ接続。UART の TX/RX 逆接と複数センサーの同一 GPIO 使用も確認 |
-| 応答異常 | 配線が正しい状態で各センサーの応答なしを再現。DS18B20 の CRC 不一致も確認 |
-| BCM 番号の境界 | GPIO0 と GPIO27 は配線として受理し、指定と違う場合は誤配線。−1 および 28 は設定エラー |
-| センサー値の境界 | ADC の16ビット範囲、DS18B20 の温度範囲、UART のバイト数、両 HX711 の24ビット符号境界、HC-SR04 の最短・最長 ECHO、AM2302 の温度・湿度範囲 |
-
-開発機では `uv run pytest tests/e2e -v` で実行します。Actions では同じケースを配布用 wheel から起動した CLI に対して実行します。
+仮想配線の検証、デモ用応答、ブラウザー操作は [rpi-emulator](https://github.com/dcon2027-yukidaruma/rpi-emulator) を利用してください。

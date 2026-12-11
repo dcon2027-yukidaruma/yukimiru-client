@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "yukimiru-client"
-version = "0.2.0"
-description = "Offline Raspberry Pi 4 sensor reader and GPIO wiring simulator"
+version = "0.3.0"
+description = "Offline Raspberry Pi 4 sensor reader"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = []

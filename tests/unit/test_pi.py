@@ -87,14 +87,19 @@ def test_onewire_sensor_selection(monkeypatch, tmp_path):
 def test_uart_bytes_and_timeout(monkeypatch):
     port = MagicMock()
     port.__enter__.return_value = port
-    port.in_waiting = 2
-    port.read.side_effect = [b"\xff", b"\x01\x02", b""]
+    port.read.side_effect = [b"\xff\x07\xa1\xa7", b"", b"\x00\x07\xa1\xa7"]
     factory = Mock(return_value=port)
     monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(Serial=factory))
-    assert pi.read_uart("/dev/serial0", 9600) == "ff 01 02"
-    factory.assert_called_once_with("/dev/serial0", 9600, timeout=3, exclusive=True)
+    assert pi.read_uart("/dev/serial0", 115200) == "ff 07 a1 a7"
+    factory.assert_called_once_with(
+        "/dev/serial0", 115200, timeout=3, write_timeout=3, exclusive=True
+    )
+    port.reset_input_buffer.assert_called_once_with()
+    port.write.assert_called_once_with(b"\x55")
     with pytest.raises(TimeoutError):
-        pi.read_uart("/dev/serial0", 9600)
+        pi.read_uart("/dev/serial0", 115200)
+    with pytest.raises(ValueError, match="frame header"):
+        pi.read_uart("/dev/serial0", 115200)
 
 
 def test_gpio_is_closed_on_driver_error(monkeypatch):

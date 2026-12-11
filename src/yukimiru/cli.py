@@ -1,29 +1,21 @@
 import argparse
 import json
 import sys
-from pathlib import Path
 
-from .emulator import PRESETS, Emulator, example
 from .pi import PiReader
 from .sensors import SENSORS, collect, pin_map
 
 
 def parser() -> argparse.ArgumentParser:
     command = argparse.ArgumentParser(
-        prog="yukimiru", description="Local Raspberry Pi 4 sensor reader and wiring simulator"
+        prog="yukimiru",
+        description="Local Raspberry Pi 4 sensor reader",
+        epilog="GPIO emulator: https://github.com/dcon2027-yukidaruma/rpi-emulator",
     )
     sub = command.add_subparsers(dest="command", required=True)
 
     pins = sub.add_parser("pins", help="show BCM GPIO and physical header numbers")
     pins.add_argument("--json", action="store_true", help="print machine-readable output")
-
-    fixture = sub.add_parser("example", help="print an editable JSON wiring scenario")
-    fixture.add_argument("--preset", choices=PRESETS, default="normal")
-
-    simulator = sub.add_parser("simulate", help="read a virtual GPIO wiring scenario")
-    source = simulator.add_mutually_exclusive_group()
-    source.add_argument("--preset", choices=PRESETS, default="normal")
-    source.add_argument("--scenario", type=Path, help="read an editable JSON wiring scenario")
 
     hardware = sub.add_parser("read", help="read sensors from Raspberry Pi 4 hardware")
     hardware.add_argument(
@@ -43,27 +35,20 @@ def parser() -> argparse.ArgumentParser:
     )
     hardware.add_argument("--ds-id", help="select an attached 28-* device")
     hardware.add_argument("--uart-port", default="/dev/serial0")
-    hardware.add_argument("--uart-baud", type=int, default=9600)
-
-    for reader in (simulator, hardware):
-        reader.add_argument(
-            "--sensor",
-            choices=SENSORS,
-            action="append",
-            help="read one sensor; repeat to select several",
-        )
-        reader.add_argument(
-            "--json", action="store_true", help="print machine-readable output"
-        )
+    hardware.add_argument("--uart-baud", type=int, default=115200)
+    hardware.add_argument(
+        "--sensor",
+        choices=SENSORS,
+        action="append",
+        help="read one sensor; repeat to select several",
+    )
+    hardware.add_argument("--json", action="store_true", help="print machine-readable output")
     return command
 
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        if args.command == "example":
-            print(json.dumps(example(args.preset), ensure_ascii=False, indent=2))
-            return 0
         if args.command == "pins":
             mapping = pin_map()
             if args.json:
@@ -76,24 +61,17 @@ def main(argv=None) -> int:
                     )
                     print(f"{name} [{sensor['bus']}]: {pins}")
             return 0
-        if args.command == "simulate":
-            reader = (
-                Emulator.from_file(args.scenario)
-                if args.scenario
-                else Emulator(example(args.preset))
-            )
-        else:
-            if args.uart_baud <= 0:
-                raise ValueError("UART baud must be positive")
-            if len(set(args.ads_channels)) != 3:
-                raise ValueError("ADS1115 channels must be distinct")
-            reader = PiReader(
-                address=args.ads_address,
-                channels=args.ads_channels,
-                ds_id=args.ds_id,
-                uart_port=args.uart_port,
-                baud=args.uart_baud,
-            )
+        if args.uart_baud <= 0:
+            raise ValueError("UART baud must be positive")
+        if len(set(args.ads_channels)) != 3:
+            raise ValueError("ADS1115 channels must be distinct")
+        reader = PiReader(
+            address=args.ads_address,
+            channels=args.ads_channels,
+            ds_id=args.ds_id,
+            uart_port=args.uart_port,
+            baud=args.uart_baud,
+        )
         sensor_ids = list(dict.fromkeys(args.sensor)) if args.sensor else list(SENSORS)
         readings = collect(reader, sensor_ids)
     except (OSError, ValueError) as error:

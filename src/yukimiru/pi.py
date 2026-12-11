@@ -47,11 +47,15 @@ def read_ds18b20(sensor_id):
 def read_uart(device, baud):
     import serial
 
-    with serial.Serial(device, baud, timeout=3, exclusive=True) as port:
-        first = port.read(1)
-        if not first:
-            raise TimeoutError("no UART data received in 3 seconds")
-        return (first + port.read(min(port.in_waiting, 255))).hex(" ")
+    with serial.Serial(device, baud, timeout=3, write_timeout=3, exclusive=True) as port:
+        port.reset_input_buffer()
+        port.write(b"\x55")
+        frame = port.read(4)
+        if len(frame) != 4:
+            raise TimeoutError("no complete SEN0598 frame received in 3 seconds")
+        if frame[0] != 0xFF:
+            raise ValueError("SEN0598 frame header mismatch")
+        return frame.hex(" ")
 
 
 @contextmanager

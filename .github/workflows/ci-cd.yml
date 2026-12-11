@@ -68,7 +68,7 @@ jobs:
           retention-days: 14
 
   e2e:
-    name: Installed CLI offline E2E
+    name: Installed device CLI smoke test
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -88,18 +88,11 @@ jobs:
           name: yukimiru-wheel
           path: dist/
       - run: |
-          uv sync --locked
           test_env="$RUNNER_TEMP/yukimiru-wheel-test"
           uv venv "$test_env"
           UV_OFFLINE=1 uv pip install --no-index --python "$test_env/bin/python" dist/*.whl
-          YUKIMIRU_E2E_EXE="$test_env/bin/yukimiru" uv run --locked pytest \
-            tests/e2e --verbose --junitxml=reports/gpio-e2e.xml
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('reports/gpio-e2e.xml') != '' }}
-        with:
-          name: gpio-e2e-results
-          path: reports/gpio-e2e.xml
-          retention-days: 14
+          "$test_env/bin/yukimiru" pins --json | jq -e '.uart.pins.tx.bcm == 14'
+          "$test_env/bin/yukimiru" read --help | grep -F -- '--uart-baud'
 
   deliver:
     name: Wheel release
@@ -133,5 +126,5 @@ jobs:
             gh release create "$tag" "$wheel" "$wheel.sha256" \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Offline sensor CLI ${GITHUB_SHA:0:12}" \
-              --notes "Wheel verified with offline GPIO emulator E2E for commit $GITHUB_SHA."
+              --notes "Device CLI wheel verified for commit $GITHUB_SHA."
           fi

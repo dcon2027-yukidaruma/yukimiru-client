@@ -12,7 +12,7 @@ class Sensor:
 SENSORS = {
     "ads1115": Sensor("ADS1115", "I2C", {"sda": 2, "scl": 3}),
     "ds18b20": Sensor("DS18B20", "1-Wire", {"data": 4}),
-    "uart": Sensor("IP68 ultrasonic", "UART", {"tx": 14, "rx": 15}),
+    "uart": Sensor("SEN0598", "UART", {"tx": 14, "rx": 15}),
     "hx711_10kg": Sensor("HX711 10 kg", "GPIO", {"dt": 5, "sck": 6}),
     "hx711_5kg": Sensor("HX711 5 kg", "GPIO", {"dt": 13, "sck": 19}),
     "hc_sr04": Sensor("HC-SR04", "GPIO", {"trig": 23, "echo": 24}),
@@ -88,7 +88,15 @@ def decode(sensor_id: str, raw: object) -> dict:
         data = bytes.fromhex(raw)
         if not data or len(data) > 256:
             raise ValueError("UART sample must contain 1–256 bytes")
-        return {"hex": data.hex(" "), "bytes": len(data)}
+        reading = {"hex": data.hex(" "), "bytes": len(data)}
+        if len(data) == 4 and data[0] == 0xFF:
+            if (sum(data[:3]) & 0xFF) != data[3]:
+                raise ValueError("SEN0598 checksum mismatch")
+            distance = int.from_bytes(data[1:3], "big")
+            if not 20 <= distance <= 3000:
+                raise ValueError("SEN0598 distance out of range (20–3000 mm)")
+            reading["distance_mm"] = distance
+        return reading
     if sensor_id in ("hx711_10kg", "hx711_5kg"):
         if type(raw) is not int or not 0 <= raw <= 0xFFFFFF:
             raise ValueError("HX711 requires an unsigned 24-bit word")
