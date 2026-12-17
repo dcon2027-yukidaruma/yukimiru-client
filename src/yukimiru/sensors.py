@@ -75,6 +75,8 @@ def decode(sensor_id: str, raw: object) -> dict:
         lines = raw.splitlines() if isinstance(raw, str) else []
         if len(lines) < 2 or not lines[0].endswith(" YES"):
             raise ValueError("DS18B20 CRC or response error")
+        if lines[0].partition(":")[0].split() == ["00"] * 9:
+            raise ValueError("DS18B20 returned an all-zero scratchpad")
         _, marker, value = lines[1].partition("t=")
         if not marker:
             raise ValueError("DS18B20 temperature field missing")

@@ -31,6 +31,15 @@ def test_invalid_protocol_samples(name, raw):
         decode(name, raw)
 
 
+def test_ds18b20_rejects_an_all_zero_scratchpad_but_accepts_zero_degrees():
+    invalid = "00 00 00 00 00 00 00 00 00"
+    with pytest.raises(ValueError, match="all-zero scratchpad"):
+        decode("ds18b20", f"{invalid} : crc=00 YES\n{invalid} t=0")
+
+    valid = "00 00 4b 46 7f ff 0c 10 c8"
+    assert decode("ds18b20", f"{valid} : crc=c8 YES\n{valid} t=0") == {"temperature_c": 0.0}
+
+
 def test_normal_fixture_decodes_all_protocols():
     class StubReader:
         def read(self, name):
