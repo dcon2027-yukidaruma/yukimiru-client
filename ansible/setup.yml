@@ -87,7 +87,6 @@
             name: "{{ ansible_facts.user_id }}"
             groups: [gpio, i2c, dialout]
             append: true
-          register: sensor_groups
 
         - name: Read the current interface configuration
           ansible.builtin.command:
@@ -119,7 +118,6 @@
 
     - name: Refresh SSH session group memberships
       ansible.builtin.meta: reset_connection
-      when: sensor_groups.changed
 
     - name: Create the release and executable directories
       ansible.builtin.file:
