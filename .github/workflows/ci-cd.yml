@@ -195,7 +195,8 @@ jobs:
     needs: deliver
     if: >-
       github.repository == 'dcon2027-yukidaruma/yukimiru-client' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.PI_DEPLOY_ENABLED == 'true'
     environment: yukidaruma-pi
     runs-on: ubuntu-24.04
     timeout-minutes: 20

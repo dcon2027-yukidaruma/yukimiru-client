@@ -71,7 +71,9 @@ GitHub Actions はユニットテスト、行・分岐カバレッジ、ビル�
 
 ### 実機への自動配布
 
-`main` への push で Release の公開まで成功すると、`Update the Raspberry Pi CLI` が Tailscale 経由で実機を更新します。PR と手動実行はテストまでです。OS・カーネル・配線設定を変更する場合は管理端末から Ansible を実行します。
+配布用の Tailscale ノードを用意し、リポジトリ変数 `PI_DEPLOY_ENABLED` を `true` にすると、`main` への push で Release の公開まで成功した後に `Update the Raspberry Pi CLI` が実機を更新します。未設定時も Release は公開されます。PR と手動実行はテストまでです。OS・カーネル・配線設定を変更する場合は管理端末から Ansible を実行します。
+
+配布先はランナーと同じ tailnet に参加させます。別の tailnet から[共有された端末](https://tailscale.com/docs/features/sharing)にはタグ付きランナーから接続できません。
 
 実機は GitHub Releases から wheel と `pi-requirements.txt` を取得し、テスト済み成果物の SHA-256 と照合します。Ansible と同じディレクトリ構成で仮想環境を準備し、依存関係、センサードライバー、`pins --json` と最新の `main` を確認してから `~/.local/bin/yukimiru` を切り替えます。失敗時は従来の実行先が残ります。実機の電源やネットワークが復旧したら、現在の `main` の実行で失敗したジョブを再実行できます。
 
