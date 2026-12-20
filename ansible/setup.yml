@@ -61,7 +61,7 @@
         - name: Upgrade installed system packages
           ansible.builtin.apt:
             upgrade: dist
-            fail_on_autoremove: true
+            force_apt_get: true
           register: system_upgrade
           when: yukimiru_upgrade_system | bool
 
