@@ -69,6 +69,18 @@ uv build --wheel --no-sources
 
 GitHub Actions はユニットテスト、行・分岐カバレッジ、ビルド、wheel のコマンド起動確認を実行します。全チェックを通過した `main` の wheel と SHA-256 は GitHub Releases に配布されます。
 
+### 実機への自動配布
+
+`main` への push で Release の公開まで成功すると、`Update the Raspberry Pi CLI` が Tailscale 経由で実機を更新します。PR と手動実行はテストまでです。OS・カーネル・配線設定を変更する場合は管理端末から Ansible を実行します。
+
+実機は GitHub Releases から wheel と `pi-requirements.txt` を取得し、テスト済み成果物の SHA-256 と照合します。Ansible と同じディレクトリ構成で仮想環境を準備し、依存関係、センサードライバー、`pins --json` と最新の `main` を確認してから `~/.local/bin/yukimiru` を切り替えます。失敗時は従来の実行先が残ります。実機の電源やネットワークが復旧したら、現在の `main` の実行で失敗したジョブを再実行できます。
+
+配布先を再構築する場合は、次の設定を確認します。
+
+- GitHub Environment `yukidaruma-pi` は `main` ブランチ専用です。変数 `TS_OAUTH_CLIENT_ID` と `TS_AUDIENCE`、シークレット `PI_HOST`（Tailscale IPv4）、`PI_USER`、`PI_KNOWN_HOSTS`（検証済み Ed25519 ホスト鍵）、`PI_DEPLOY_KEY`（更新専用鍵）を登録します。
+- Tailscale の OIDC 信頼条件でこのリポジトリの `ci-cd.yml`、`main`、`push`、上記 Environment を指定します。`tag:yukimiru-deploy` の一時ランナーから配布先の TCP/22 のみを許可します。
+- 実機にはレビュー済みの `scripts/deploy-release.py` を root 所有で `/usr/local/libexec/yukimiru-deploy` に設置します。CLI を使う一般ユーザーの `authorized_keys` で配布用公開鍵に `restrict,from="100.64.0.0/10",command="/usr/bin/python3 -I /usr/local/libexec/yukimiru-deploy"` を付けます。実機側でも接続元のタグを検証します。スクリプト自体の更新は管理端末から行います。
+
 ## CI での Raspberry Pi 4 検証
 
 GitHub Actions は対象コミットから作った wheel を [rpi-emulator](https://github.com/dcon2027-yukidaruma/rpi-emulator) の Raspberry Pi OS ゲストで実行します。SEN0598 の通常値、応答タイムアウト、下限値を確認し、全件をゲストの microSD へ保存して読み戻します。このジョブはビルド済み wheel の公開条件に含まれます。
