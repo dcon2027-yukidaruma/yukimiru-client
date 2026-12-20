@@ -13,8 +13,8 @@ SENSORS = {
     "ads1115": Sensor("ADS1115", "I2C", {"sda": 2, "scl": 3}),
     "ds18b20": Sensor("DS18B20", "1-Wire", {"data": 4}),
     "uart": Sensor("SEN0598", "UART", {"tx": 14, "rx": 15}),
-    "hx711_10kg": Sensor("HX711 10 kg", "GPIO", {"dt": 5, "sck": 6}),
-    "hx711_5kg": Sensor("HX711 5 kg", "GPIO", {"dt": 13, "sck": 19}),
+    "hx711_10kg": Sensor("HX711 10 kg", "GPIO", {"dt": 13, "sck": 19}),
+    "hx711_5kg": Sensor("HX711 5 kg", "GPIO", {"dt": 5, "sck": 6}),
     "hc_sr04": Sensor("HC-SR04", "GPIO", {"trig": 23, "echo": 24}),
     "am2302": Sensor("AM2302", "GPIO", {"data": 17}),
 }

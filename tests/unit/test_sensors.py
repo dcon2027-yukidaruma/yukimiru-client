@@ -66,6 +66,14 @@ def test_normal_fixture_decodes_all_protocols():
         "tx": {"bcm": 14, "header": 8},
         "rx": {"bcm": 15, "header": 10},
     }
+    assert pin_map()["hx711_5kg"]["pins"] == {
+        "dt": {"bcm": 5, "header": 29},
+        "sck": {"bcm": 6, "header": 31},
+    }
+    assert pin_map()["hx711_10kg"]["pins"] == {
+        "dt": {"bcm": 13, "header": 33},
+        "sck": {"bcm": 19, "header": 35},
+    }
 
 
 def test_faults_do_not_stop_the_reader():

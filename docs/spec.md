@@ -5,10 +5,12 @@
 | `ads1115` | 曲げセンサー2本、RPR-220 | SDA GPIO2、SCL GPIO3 |
 | `ds18b20` | 防水温度センサー | DATA GPIO4 |
 | `uart` | DFRobot SEN0598 水中超音波センサー | Pi 側 TX GPIO14、RX GPIO15 |
-| `hx711_10kg` | 10 kg ロードセル | DT GPIO5、SCK GPIO6 |
-| `hx711_5kg` | 5 kg ロードセル | DT GPIO13、SCK GPIO19 |
+| `hx711_10kg` | 10 kg ロードセル | DT GPIO13、SCK GPIO19（BSS138のLV側） |
+| `hx711_5kg` | 5 kg ロードセル | DT GPIO5、SCK GPIO6（BSS138のLV側） |
 | `hc_sr04` | 超音波センサー | TRIG GPIO23、ECHO GPIO24（レベル変換後） |
 | `am2302` | 温湿度センサー | DATA GPIO17 |
+
+HX711の割り当ては配線担当者が定めた5 kg用 GPIO5/6、10 kg用 GPIO13/19 をv0.3.2から採用しています。CLI が返す `counts` は校正前のAD変換値です。
 
 `yukimiru pins` で BCM 番号とヘッダーの物理番号を確認できます。ADS1115 の既定はアドレス `0x48`、曲げセンサーは A0 と A1、RPR-220 は A2 です。`--ads-address`、`--ads-channels`、`--ds-id` で対応する機器を選べます。
 

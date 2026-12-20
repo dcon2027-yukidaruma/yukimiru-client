@@ -41,7 +41,7 @@ def test_pi_reader_uses_configured_interfaces(monkeypatch):
     handlers["read_ads1115"].assert_called_once_with(0x49, (1, 2, 3))
     handlers["read_ds18b20"].assert_called_once_with("28-demo")
     handlers["read_uart"].assert_called_once_with("/dev/test", 4800)
-    assert handlers["read_hx711"].call_args_list == [call(5, 6), call(13, 19)]
+    assert handlers["read_hx711"].call_args_list == [call(13, 19), call(5, 6)]
     handlers["read_echo"].assert_called_once_with(23, 24)
     handlers["read_am2302"].assert_called_once_with(17)
     handlers["read_uart"].side_effect = OSError("missing device")
