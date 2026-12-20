@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "yukimiru-client"
-version = "0.3.2"
+version = "0.3.3"
 description = "Offline Raspberry Pi 4 sensor reader"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -23,7 +23,8 @@ pi = [
 yukimiru = "yukimiru.cli:entrypoint"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.11,<1"]
+dev = ["pytest>=9,<10", "pytest-cov>=7,<8", "ruff>=0.17,<1"]
+ops = ["ansible-core>=2.22,<2.23"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/yukimiru"]

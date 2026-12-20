@@ -7,3 +7,4 @@ coverage/
 reports/
 dist/
 .DS_Store
+ansible/inventory.local.yml

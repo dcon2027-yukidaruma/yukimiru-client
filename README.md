@@ -6,6 +6,29 @@ Raspberry Pi 4 上で実センサーを読み取り、結果を標準出力に�
 
 64ビット版 Raspberry Pi OS と Python 3.13 を用意します。DS18B20 を使う場合は 1-Wire、ADS1115 を使う場合は I2C を有効にします。SEN0598 を使う場合は UART ハードウェアを有効にし、シリアルのログインシェルを無効にして再起動します。CLI は対象デバイスにアクセスできる一般ユーザーで実行します。Raspberry Pi OS の既定のグループは GPIO が `gpio`、I2C が `i2c`、UART が `dialout` です。
 
+### Ansibleでセットアップ・更新
+
+管理端末に Python 3.13 と uv を用意します。Raspberry Pi OS Lite（64-bit、Trixie）をインストールしてSSH接続できる状態にしてから、管理端末で実行します。
+
+```bash
+uv sync --locked --group ops
+uv build --wheel --no-sources
+uv export --locked --no-dev --extra pi --no-emit-project --output-file dist/pi-requirements.txt
+cp ansible/inventory.example.yml ansible/inventory.local.yml
+# inventory.local.yml の ansible_host と ansible_user を対象機に合わせる
+uv run --locked --group ops ansible-playbook -i ansible/inventory.local.yml ansible/setup.yml --ask-pass --ask-become-pass
+```
+
+SSH鍵で接続する場合は `--ask-pass` を省略できます。SSHホスト鍵を事前に確認してください。接続先・ユーザー名はローカルのインベントリで指定し、パスワードは実行時に入力します。
+
+Ansibleは公式APTの64-bitカーネル、必要なシステムパッケージ、I2C・1-Wire・UART（ログインシェル無効）、ユーザーのデバイス権限を管理します。設定やカーネルの変更によって再起動が必要な場合は再起動し、SSHの再接続を待ちます。同じwheelと依存関係ファイルで再実行すると同じ仮想環境を利用します。新しい環境の依存関係およびドライバーの検証後に `~/.local/bin/yukimiru` を切り替えます。
+
+OSの全パッケージ更新も実施する場合は末尾に `-e yukimiru_upgrade_system=true` を付けます。設定管理は公式Raspberry Pi OSのAPTリポジトリを利用します。ネットワーク接続設定はOSの初期セットアップで行ってください。
+
+公開済みのリリースを配備する場合は、同じリリースのwheelと `pi-requirements.txt` をディレクトリに格納し、`-e yukimiru_artifacts=/absolute/path/to/artifacts` を指定します。`dist/`（既定）または指定先には対象wheelを1つだけ置いてください。
+
+配備後、実機の一般ユーザーで `~/.local/bin/yukimiru pins` とセンサーの `read` コマンドを実行できます。
+
 ### ソースからセットアップ
 
 `git` と [uv](https://docs.astral.sh/uv/getting-started/installation/) を用意して実行します。

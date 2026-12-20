@@ -1,0 +1,7 @@
+all:
+  children:
+    raspberry_pi:
+      hosts:
+        raspberry-pi:
+          ansible_host: raspberrypi.local
+          ansible_user: pi
