@@ -10,6 +10,7 @@ EnvironmentFile=/etc/yukimiru/collector.env
 ExecStart="{{ yukimiru_bin }}/yukimiru" upload{{ ' --sensor ' ~ (yukimiru_upload_sensors | join(' --sensor ')) if yukimiru_upload_sensors else '' }}
 StateDirectory=yukimiru-collector
 StateDirectoryMode=0700
+WorkingDirectory=/var/lib/yukimiru-collector
 UMask=0077
 NoNewPrivileges=true
 TimeoutStartSec=12min
