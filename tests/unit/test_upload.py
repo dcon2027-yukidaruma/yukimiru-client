@@ -100,27 +100,49 @@ def test_spool_preserves_idempotency_and_conflicts(tmp_path):
     assert db_path.stat().st_mode & 0o777 == 0o600
 
 
-def test_storage_quota_reuses_pages_and_keeps_latest(tmp_path, monkeypatch):
+def large_replay(minute):
+    return upload.normalize_record(
+        "roof-01",
+        "simulation",
+        {
+            "recorded_at": f"2026-12-20T00:{minute:02d}:00Z",
+            "readings": {"ds18b20": {"status": "ok", "values": {"sample": "x" * 150_000}}},
+        },
+        NOW,
+    )
+
+
+@pytest.mark.parametrize("replay_status", [200, 503, 422, None])
+def test_storage_quota_reuses_pages_and_keeps_latest(
+    tmp_path, monkeypatch, capsys, replay_status
+):
     path = tmp_path / "spool.db"
     sent = []
-    monkeypatch.setattr(upload, "send", lambda _, payload, __: sent.append(payload) or 200)
+    minutes = [*range(1, 10), 0]
+    expected = [f"2026-12-20T00:{minute:02d}:00.000000Z" for minute in minutes]
+
+    def send(parts, payload, token):
+        sent.append(json.loads(payload)["observed_at"])
+        if sent[-1] != expected[-1]:
+            return 200
+        if replay_status is None:
+            raise OSError("offline")
+        return replay_status
+
+    monkeypatch.setattr(upload, "send", send)
     endpoint = upload.endpoint("https://example.test/api/v1/readings")
     with closing(upload.open_spool(path, max_storage_mib=1)) as db:
-        for minute in [*range(1, 10), 0]:
-            record = upload.normalize_record(
-                "roof-01",
-                "simulation",
-                {
-                    "recorded_at": f"2026-12-20T00:{minute:02d}:00Z",
-                    "readings": {
-                        "ds18b20": {"status": "ok", "values": {"sample": "x" * 150_000}}
-                    },
-                },
-                NOW,
-            )
-            upload.enqueue(db, record)
-            assert upload.flush(db, endpoint, "") == 0
+        for minute in minutes:
+            upload.enqueue(db, large_replay(minute))
             assert path.stat().st_size <= 1024 * 1024
+            failed_replay = minute == 0 and replay_status != 200
+            assert upload.flush(db, endpoint, "") == int(failed_replay)
+            assert path.stat().st_size <= 1024 * 1024
+        assert sent == expected
+        if replay_status != 200:
+            error = capsys.readouterr().err
+            assert "storage limit" in error
+            assert "1 not uploaded" in error
         rows = db.execute(
             "SELECT observed_at, uploaded FROM pending ORDER BY observed_at"
         ).fetchall()
@@ -132,6 +154,29 @@ def test_storage_quota_reuses_pages_and_keeps_latest(tmp_path, monkeypatch):
         assert upload.flush(db, endpoint, "") == 0
         assert len(sent) == previous_count
         assert db.execute("SELECT COUNT(*) FROM pending").fetchone() == (len(rows),)
+
+
+def test_storage_reserve_survives_reopen_before_flush(tmp_path, monkeypatch):
+    path = tmp_path / "spool.db"
+    sent = []
+
+    def send(parts, payload, token):
+        sent.append(json.loads(payload)["observed_at"])
+        return 200
+
+    monkeypatch.setattr(upload, "send", send)
+    record = large_replay(0)
+    with closing(upload.open_spool(path, max_storage_mib=1)) as db:
+        for minute in range(1, 10):
+            upload.enqueue(db, large_replay(minute))
+            assert path.stat().st_size <= upload.MIB
+        assert upload.flush(db, None, "") == 0
+        sent.clear()
+        upload.enqueue(db, record)
+    with closing(upload.open_spool(path, max_storage_mib=1)) as db:
+        assert upload.flush(db, None, "") == 0
+        assert sent == [record["observed_at"]]
+        assert path.stat().st_size <= upload.MIB
 
 
 def test_upload_measured_uses_existing_decoder(tmp_path, monkeypatch):

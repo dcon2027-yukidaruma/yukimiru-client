@@ -35,7 +35,7 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
       - run: >-
-          uv run --locked pytest tests/unit --cov
+          uv run --locked --group ops pytest tests/unit --cov
           --cov-report=term-missing --cov-report=json:coverage/coverage.json
           --cov-report=html:coverage/html
       - name: Enforce line and branch coverage separately
@@ -176,6 +176,7 @@ jobs:
           path: .pi4-ci/seed.tar
           key: ${{ steps.pi4-cache.outputs.cache-primary-key }}
       - name: Exercise the wheel over virtual UART and read back the microSD
+        shell: bash
         working-directory: rpi-emulator
         run: |
           wheels=(../dist/*.whl)

@@ -127,14 +127,16 @@ def history_rows(path):
         ).fetchall()
 
 
-@pytest.mark.parametrize("offline", [False, True])
-def test_storage_rotation_keeps_newest_records(api, client, tmp_path, monkeypatch, offline):
+@pytest.mark.parametrize("outage", ["none", "replay", "all"])
+def test_storage_rotation_keeps_newest_records(api, client, tmp_path, monkeypatch, outage):
     _, requests, statuses = api
     invoke, queued = client
     monkeypatch.setenv("YUKIMIRU_MAX_STORAGE_MIB", "1")
     spool = tmp_path / "state/pending.sqlite3"
     # Late replay is older than all the other observations.
-    for minute in [*range(1, 10), 0]:
+    minutes = [*range(1, 10), 0]
+    for minute in minutes:
+        offline = outage == "all" or (outage == "replay" and minute == 0)
         if offline:
             statuses.append(503)
         assert invoke("--simulation-file", "-", document=large_capture(minute)) == int(
@@ -146,13 +148,22 @@ def test_storage_rotation_keeps_newest_records(api, client, tmp_path, monkeypatc
     assert [row[0] for row in rows] == [
         f"2026-12-20T00:{minute:02d}:00.000000Z" for minute in range(10 - len(rows), 10)
     ]
-    assert all(row[1] == int(not offline) for row in rows)
-    if offline:
+    assert all(row[1] == int(outage != "all") for row in rows)
+    if outage == "all":
         assert len(queued()) == len(rows)
+        assert len(requests) == 10
+        requests.clear()
         assert invoke("--flush-only") == 0
-        assert len(requests) >= len(rows)
+        assert [payload["observed_at"] for _, _, payload in requests] == [
+            timestamp for timestamp, _ in rows
+        ]
         assert queued() == []
         assert history_rows(spool) == [(timestamp, 1) for timestamp, _ in rows]
+    else:
+        assert queued() == []
+        assert [payload["observed_at"] for _, _, payload in requests] == [
+            f"2026-12-20T00:{minute:02d}:00.000000Z" for minute in minutes
+        ]
 
 
 def test_lower_storage_limit_compacts_existing_history(api, client, tmp_path, monkeypatch):

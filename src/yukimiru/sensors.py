@@ -19,6 +19,8 @@ SENSORS = {
     "am2302": Sensor("AM2302", "GPIO", {"data": 17}),
 }
 
+HX711_SENSOR_IDS = ("hx711_10kg", "hx711_5kg")
+
 HEADER_PINS = {
     2: 3,
     3: 5,
@@ -99,7 +101,7 @@ def decode(sensor_id: str, raw: object) -> dict:
                 raise ValueError("SEN0598 distance out of range (20–3000 mm)")
             reading["distance_mm"] = distance
         return reading
-    if sensor_id in ("hx711_10kg", "hx711_5kg"):
+    if sensor_id in HX711_SENSOR_IDS:
         if type(raw) is not int or not 0 <= raw <= 0xFFFFFF:
             raise ValueError("HX711 requires an unsigned 24-bit word")
         signed = raw - 0x1000000 if raw & 0x800000 else raw

@@ -4,10 +4,12 @@ yukimiru_configure_os: true
 yukimiru_install_user: "{{ ansible_facts.user_id }}"
 yukimiru_artifacts: "{{ playbook_dir }}/../dist"
 yukimiru_upload_enabled: false
+yukimiru_allow_unauthenticated_upload: false
 yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
 yukimiru_device_id: roof-01
 yukimiru_ingest_token: ""
 yukimiru_upload_interval_seconds: 60
 yukimiru_max_storage_mib: 128
+yukimiru_ds_id: ""
 yukimiru_upload_sensors: []
 yukimiru_am2302_iio_enabled: true

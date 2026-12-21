@@ -1,0 +1,20 @@
+---
+- name: Read GPIO assignments from the candidate CLI
+  ansible.builtin.command:
+    argv: ["{{ yukimiru_release_dir }}/venv/bin/yukimiru", pins, --json]
+  register: candidate_pins
+  changed_when: false
+  timeout: 30
+
+- name: Require GPIO14 for UART TX
+  ansible.builtin.assert:
+    that: (candidate_pins.stdout | ansible.builtin.from_json).uart.pins.tx.bcm == 14
+    fail_msg: Unexpected UART pin assignment
+  when: not ansible_check_mode
+
+- name: Activate the validated client
+  ansible.builtin.file:
+    src: "{{ yukimiru_release_dir }}/venv/bin/yukimiru"
+    dest: "{{ yukimiru_bin }}/yukimiru"
+    state: link
+    follow: false

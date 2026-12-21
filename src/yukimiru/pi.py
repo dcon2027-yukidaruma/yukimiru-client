@@ -7,7 +7,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from time import monotonic, monotonic_ns, sleep
 
-from .sensors import SENSORS, SensorError
+from .sensors import HX711_SENSOR_IDS, SENSORS, SensorError
 
 MODEL_PATH = Path("/proc/device-tree/model")
 W1_DEVICES = Path("/sys/bus/w1/devices")
@@ -256,7 +256,10 @@ class PiReader:
         self.baud = baud
 
     def read(self, sensor_id: str) -> object:
-        pins = SENSORS[sensor_id].pins
+        sensor = SENSORS.get(sensor_id)
+        if sensor is None:
+            raise SensorError("read_error", f"unknown sensor: {sensor_id}")
+        pins = sensor.pins
         try:
             if sensor_id == "ads1115":
                 return read_ads1115(self.address, self.channels)
@@ -268,6 +271,8 @@ class PiReader:
                 return read_echo(pins["trig"], pins["echo"])
             if sensor_id == "am2302":
                 return read_am2302(pins["data"])
-            return read_hx711(pins["dt"], pins["sck"])
+            if sensor_id in HX711_SENSOR_IDS:
+                return read_hx711(pins["dt"], pins["sck"])
+            raise SensorError("read_error", f"no driver for sensor: {sensor_id}")
         except (OSError, RuntimeError, ImportError) as error:
             raise SensorError("read_error", str(error)) from error
