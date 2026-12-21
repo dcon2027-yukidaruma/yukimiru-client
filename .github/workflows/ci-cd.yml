@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: yukimiru-client-${{ github.ref }}
-  cancel-in-progress: true
+  group: yukimiru-client-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   checks:
@@ -197,11 +197,15 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      wheel_sha256: ${{ steps.release.outputs.wheel_sha256 }}
+      requirements_sha256: ${{ steps.release.outputs.requirements_sha256 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: yukimiru-wheel
       - name: Deliver the tested wheel
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -212,6 +216,8 @@ jobs:
           test -f "$wheel"
           sha256sum "$wheel" > "$wheel.sha256"
           sha256sum pi-requirements.txt > pi-requirements.txt.sha256
+          echo "wheel_sha256=$(cut -d' ' -f1 "$wheel.sha256")" >> "$GITHUB_OUTPUT"
+          echo "requirements_sha256=$(cut -d' ' -f1 pi-requirements.txt.sha256)" >> "$GITHUB_OUTPUT"
           assets=("$wheel" "$wheel.sha256" pi-requirements.txt pi-requirements.txt.sha256)
           if names=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); then
             for file in "${assets[@]}"; do
@@ -225,3 +231,52 @@ jobs:
               --title "Offline sensor CLI ${GITHUB_SHA:0:12}" \
               --notes "Device CLI wheel verified for commit $GITHUB_SHA."
           fi
+
+  deploy-pi:
+    name: Update the Raspberry Pi CLI
+    needs: deliver
+    if: >-
+      github.repository == 'dcon2027-yukidaruma/yukimiru-client' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.PI_DEPLOY_ENABLED == 'true'
+    environment: yukidaruma-pi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+    steps:
+      - name: Join the tailnet for this deployment
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:yukimiru-deploy
+          use-cache: 'false'
+          log-mode: quiet
+      - name: Activate the verified release on the Pi
+        shell: bash
+        env:
+          PI_HOST: ${{ secrets.PI_HOST }}
+          PI_USER: ${{ secrets.PI_USER }}
+          PI_KNOWN_HOSTS: ${{ secrets.PI_KNOWN_HOSTS }}
+          PI_DEPLOY_KEY: ${{ secrets.PI_DEPLOY_KEY }}
+          WHEEL_SHA: ${{ needs.deliver.outputs.wheel_sha256 }}
+          REQUIREMENTS_SHA: ${{ needs.deliver.outputs.requirements_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import ipaddress, os, sys
+          sys.exit(ipaddress.IPv4Address(os.environ["PI_HOST"]) not in ipaddress.IPv4Network("100.64.0.0/10"))'
+          [[ "$PI_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$WHEEL_SHA" =~ ^[a-f0-9]{64}$ && "$REQUIREMENTS_SHA" =~ ^[a-f0-9]{64}$ ]]
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$PI_DEPLOY_KEY" > "$work/key"
+          printf '%s\n' "$PI_KNOWN_HOSTS" > "$work/known_hosts"
+          unset PI_DEPLOY_KEY PI_KNOWN_HOSTS
+          ssh -4 -T -n -F /dev/null -i "$work/key" -p 22 \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            "$PI_USER@$PI_HOST" "deploy $GITHUB_SHA $WHEEL_SHA $REQUIREMENTS_SHA"
