@@ -1,5 +1,6 @@
 """Raspberry Pi 4 drivers. Optional hardware packages are loaded on demand."""
 
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -9,6 +10,8 @@ from .sensors import SENSORS, SensorError
 
 MODEL_PATH = Path("/proc/device-tree/model")
 W1_DEVICES = Path("/sys/bus/w1/devices")
+AM2302_MAX_ATTEMPTS = 5
+logger = logging.getLogger(__name__)
 
 
 def require_pi4():
@@ -160,12 +163,17 @@ def read_am2302(bcm):
     # Trixie uses the Python bit-bang implementation for this sensor.
     sensor = adafruit_dht.DHT22(getattr(board, f"D{bcm}"), use_pulseio=False)
     try:
-        for attempt in range(3):
+        for attempt in range(1, AM2302_MAX_ATTEMPTS + 1):
             try:
                 return [sensor.temperature, sensor.humidity]
-            except RuntimeError:
-                if attempt == 2:
+            except RuntimeError as error:
+                logger.warning(
+                    "AM2302 attempt %d/%d failed: %s", attempt, AM2302_MAX_ATTEMPTS, error
+                )
+                if attempt == AM2302_MAX_ATTEMPTS:
                     raise
+                # Leave more than two seconds between DHT acquisitions so
+                # the driver starts a new measurement instead of using its cache.
                 sleep(2.2)
     finally:
         sensor.exit()

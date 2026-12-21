@@ -173,7 +173,7 @@ def test_hc_sr04_uses_echo_timestamps(monkeypatch):
         pi.echo_duration(SimpleQueue(), timeout=0.002)
 
 
-def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch):
+def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch, caplog):
     class Device:
         humidity = 55.2
         exit = Mock()
@@ -182,7 +182,9 @@ def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch):
         def temperature(self):
             return temperatures()
 
-    temperatures = Mock(side_effect=[RuntimeError("checksum"), 19.2])
+    temperatures = Mock(
+        side_effect=[RuntimeError("A full buffer was not returned. Try again.")] * 4 + [19.2]
+    )
     dht = Mock(return_value=Device())
     sleep = Mock()
     monkeypatch.setattr(pi, "sleep", sleep)
@@ -190,9 +192,16 @@ def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch):
     monkeypatch.setitem(sys.modules, "board", SimpleNamespace(D17="pin17"))
     assert pi.read_am2302(17) == [19.2, 55.2]
     dht.assert_called_once_with("pin17", use_pulseio=False)
-    sleep.assert_called_once_with(2.2)
+    assert temperatures.call_count == 5
+    assert sleep.call_args_list == [call(2.2)] * 4
+    assert "AM2302 attempt 4/5 failed: A full buffer was not returned." in caplog.text
     Device.exit.assert_called_once_with()
+    temperatures.reset_mock()
+    sleep.reset_mock()
     temperatures.side_effect = RuntimeError("no sensor")
     with pytest.raises(RuntimeError, match="no sensor"):
         pi.read_am2302(17)
+    assert temperatures.call_count == 5
+    assert sleep.call_args_list == [call(2.2)] * 4
+    assert "AM2302 attempt 5/5 failed: no sensor" in caplog.text
     assert Device.exit.call_count == 2
