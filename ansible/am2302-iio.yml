@@ -1,0 +1,7 @@
+---
+- name: Configure the AM2302 driver for an installed Yukimiru collector
+  hosts: raspberry_pi
+  gather_facts: false
+  tasks:
+    - name: Manage the IIO configuration
+      ansible.builtin.import_tasks: tasks/am2302-iio.yml

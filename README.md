@@ -23,6 +23,18 @@ SSH鍵で接続する場合は `--ask-pass` を省略できます。SSHホスト
 
 Ansibleは公式APTの64-bitカーネル、必要なシステムパッケージ、I2C・1-Wire・UART（ログインシェル無効）、ユーザーのデバイス権限を管理します。設定やカーネルの変更によって再起動が必要な場合は再起動し、SSHの再接続を待ちます。同じwheelと依存関係ファイルで再実行すると同じ仮想環境を利用します。新しい環境の依存関係およびドライバーの検証後に `~/.local/bin/yukimiru` を切り替えます。
 
+定期計測を有効にすると、AM2302用のIIOドライバーをsystemdの前提サービスで管理します。GPIO17の`dht11`オーバーレイは起動時に適用し、すでに同じ構成のIIOデバイスが存在する場合はそのデバイスを利用します。設定の変更に再起動は不要です。
+
+IIO対応のwheelをインストール済みのcollectorには、管理端末からドライバー設定だけを適用できます。
+
+```bash
+uv run --locked --group ops ansible-playbook -i /path/to/inventory.yml ansible/am2302-iio.yml
+```
+
+このplaybookはcollectorの処理完了を待って設定を切り替えます。実行前に稼働していたタイマーは処理後に再開します。`collector.env`の内容は変更しません。IIOの初期化に失敗したときは`sudo journalctl -u yukimiru-am2302-iio.service`で確認できます。他のセンサーはその状態でも記録を続けます。
+
+管理対象のオーバーレイを解除する場合は、インベントリの`yukimiru_am2302_iio_enabled`を`false`にして同じplaybookを実行します。このサービスが追加したオーバーレイだけを解除します。外部で設定したオーバーレイはそのまま利用されます。
+
 OSの全パッケージ更新も実施する場合は末尾に `-e yukimiru_upgrade_system=true` を付けます。設定管理は公式Raspberry Pi OSのAPTリポジトリを利用します。ネットワーク接続設定はOSの初期セットアップで行ってください。
 
 公開済みのリリースを配備する場合は、同じリリースのwheelと `pi-requirements.txt` をディレクトリに格納し、`-e yukimiru_artifacts=/absolute/path/to/artifacts` を指定します。`dist/`（既定）または指定先には対象wheelを1つだけ置いてください。
@@ -108,9 +120,15 @@ sudo journalctl -u yukimiru-collector.service -n 30 --no-pager
 
 ### AM2302（温湿度センサー）の取得失敗
 
-Raspberry Pi OS Trixieでは、Adafruit DHTライブラリのbit-bang実装でAM2302のパルスを取得します。GPIOから必要な数のパルスを読み取れなかった場合やチェックサムエラー時には、2.2秒空けて最大5回まで取得を試みます。再試行のための待ち時間は最大8.8秒です。5回とも失敗した場合は、その計測を`read_error`として保存します。各試行のエラーは`journalctl -u yukimiru-collector.service`から確認できます。
+Raspberry Pi OS Trixieでは、LinuxのIIO DHT11/DHT22ドライバーを利用できます。IIOドライバーはGPIOのエッジ時刻をカーネル内で取得します。GPIO17に紐づくIIOデバイスから温湿度を連続して読み取り、ミリ単位の整数を℃と%に変換します。
+
+取得方式は環境変数`YUKIMIRU_AM2302_DRIVER`で指定します。既定の`auto`では、GPIO17に対応するIIOデバイスがあればIIOドライバーを使用し、デバイスがなければAdafruit DHTライブラリで取得します。`iio`はIIOドライバーを明示的に選択します。デバイス未登録時やIIOの読み取り失敗時にも同じGPIOを別ドライバーで取得せず、エラーを記録します。`bitbang`は従来のAdafruit DHTライブラリを選択します。ただしIIOがGPIO17を使用中の場合は、取得が競合するため選択しないでください。
+
+いずれの取得方式でも、一時的な通信エラーの際は2.2秒空けて最大5回まで取得を試みます。再試行のための待ち時間は最大8.8秒です。5回とも失敗した場合は、その計測を`read_error`として保存します。各試行のエラーは`journalctl -u yukimiru-collector.service`から確認できます。
 
 失敗が続く場合はDATA（GPIO17）の配線、電源と共通GND、使用センサーモジュールで必要なプルアップ抵抗の有無を確認してください。OSのスケジューリングや信号品質が影響することもあります。DHTの再計測には2秒以上の間隔が必要です。[Adafruit DHTライブラリのドキュメント](https://docs.circuitpython.org/projects/dht/en/latest/)も参照してください。
+
+2026年12月21日に行った同一信号の取得方式比較と、IIOドライバーの実機検証については、[AM2302の計測失敗の調査](docs/am2302-diagnostics.md)を参照してください。
 
 ### 開発環境でrpi-emulatorのデータを送る
 

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock, call
 import pytest
 
 from yukimiru import pi
-from yukimiru.sensors import SENSORS, SensorError
+from yukimiru.sensors import SENSORS, SensorError, collect
 
 
 def test_supported_model_and_missing_or_wrong_model(monkeypatch, tmp_path):
@@ -173,7 +173,7 @@ def test_hc_sr04_uses_echo_timestamps(monkeypatch):
         pi.echo_duration(SimpleQueue(), timeout=0.002)
 
 
-def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch, caplog):
+def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch, caplog, tmp_path):
     class Device:
         humidity = 55.2
         exit = Mock()
@@ -185,6 +185,8 @@ def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch, caplog):
     temperatures = Mock(
         side_effect=[RuntimeError("A full buffer was not returned. Try again.")] * 4 + [19.2]
     )
+    monkeypatch.delenv("YUKIMIRU_AM2302_DRIVER", raising=False)
+    monkeypatch.setattr(pi, "IIO_DEVICES", tmp_path / "iio")
     dht = Mock(return_value=Device())
     sleep = Mock()
     monkeypatch.setattr(pi, "sleep", sleep)
@@ -205,3 +207,168 @@ def test_dht_uses_bitbanging_and_closes_sensor(monkeypatch, caplog):
     assert sleep.call_args_list == [call(2.2)] * 4
     assert "AM2302 attempt 5/5 failed: no sensor" in caplog.text
     assert Device.exit.call_count == 2
+
+
+@pytest.fixture
+def iio_devices(monkeypatch, tmp_path):
+    root = tmp_path / "iio"
+    root.mkdir()
+    phandle = tmp_path / "gpio-phandle"
+    phandle.write_bytes((3).to_bytes(4, "big"))
+    monkeypatch.setattr(pi, "IIO_DEVICES", root)
+    monkeypatch.setattr(pi, "GPIO_CONTROLLER_PHANDLE", phandle)
+    monkeypatch.delenv("YUKIMIRU_AM2302_DRIVER", raising=False)
+
+    def add(index, name="dht11@11", bcm=17, controller=3):
+        platform = tmp_path / "platform" / str(index)
+        node = platform / "of_node"
+        node.mkdir(parents=True)
+        device = platform / f"iio:device{index}"
+        device.mkdir()
+        (device / "name").write_text(name + "\n", encoding="ascii")
+        (node / "gpios").write_bytes(
+            b"".join(cell.to_bytes(4, "big") for cell in (controller, bcm, 64))
+        )
+        (device / "in_temp_input").write_text("-12300\n", encoding="ascii")
+        (device / "in_humidityrelative_input").write_text("56700\n", encoding="ascii")
+        path = root / device.name
+        path.symlink_to(device, target_is_directory=True)
+        return path
+
+    return add
+
+
+def test_am2302_iio_selects_exact_controller_and_gpio(monkeypatch, iio_devices):
+    iio_devices(0, name="unrelated-adc")
+    iio_devices(1, bcm=4)
+    iio_devices(2, controller=5)
+    selected = iio_devices(3, name="dht11")
+    (pi.IIO_DEVICES / "iio:device99").mkdir()
+
+    assert pi.find_am2302_iio(17) == selected.resolve()
+    assert pi.find_am2302_iio(18) is None
+    assert pi.read_am2302(17) == [-12.3, 56.7]
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    assert pi.read_am2302(17) == [-12.3, 56.7]
+
+    iio_devices(4)
+    with pytest.raises(RuntimeError, match="multiple AM2302 IIO devices"):
+        pi.find_am2302_iio(17)
+
+
+def test_am2302_iio_invalid_device_tree_is_not_used(monkeypatch, iio_devices):
+    device = iio_devices(0)
+    gpio_spec = device.resolve().parent / "of_node" / "gpios"
+    gpio_spec.write_bytes(b"\x00")
+    with pytest.raises(RuntimeError, match="invalid GPIO specifier"):
+        pi.find_am2302_iio(17)
+
+    gpio_spec.unlink()
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    with pytest.raises(RuntimeError, match="cannot identify GPIO"):
+        pi.read_am2302(17)
+
+
+def test_am2302_driver_selection_does_not_fallback_from_explicit_iio(
+    monkeypatch, iio_devices
+):
+    bitbang = Mock(return_value=[19.2, 55.2])
+    monkeypatch.setattr(pi, "read_am2302_bitbang", bitbang)
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    with pytest.raises(RuntimeError, match="IIO device for GPIO17 not found"):
+        pi.read_am2302(17)
+    bitbang.assert_not_called()
+
+    monkeypatch.delenv("YUKIMIRU_AM2302_DRIVER")
+    assert pi.read_am2302(17) == [19.2, 55.2]
+    assert bitbang.call_count == 1
+
+    iio_devices(0)
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "bitbang")
+    assert pi.read_am2302(17) == [19.2, 55.2]
+    assert bitbang.call_count == 2
+
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "invalid")
+    with pytest.raises(RuntimeError, match="must be auto, iio or bitbang"):
+        pi.read_am2302(17)
+
+
+def test_unavailable_am2302_iio_does_not_stop_other_sensors(monkeypatch, iio_devices):
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    monkeypatch.setattr(pi, "require_pi4", Mock())
+    monkeypatch.setattr(pi, "read_ds18b20", Mock(return_value="crc YES\nt=18000"))
+    reader = pi.PiReader(
+        address=0x48, channels=(0, 1, 2), ds_id=None, uart_port="/dev/test", baud=115200
+    )
+    readings = collect(reader, ["am2302", "ds18b20"])
+    assert readings["am2302"]["status"] == "read_error"
+    assert "IIO device for GPIO17 not found" in readings["am2302"]["error"]
+    assert readings["ds18b20"] == {"status": "ok", "values": {"temperature_c": 18.0}}
+
+
+def test_am2302_iio_retries_both_channels(monkeypatch, caplog, iio_devices):
+    device = iio_devices(0)
+    temperature = device / "in_temp_input"
+    humidity = device / "in_humidityrelative_input"
+    humidity.unlink()
+
+    def recover(seconds):
+        assert seconds == 2.2
+        temperature.write_text("0\n", encoding="ascii")
+        humidity.write_text("100000\n", encoding="ascii")
+
+    sleeper = Mock(side_effect=recover)
+    monkeypatch.setattr(pi, "sleep", sleeper)
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    assert pi.read_am2302(17) == [0.0, 100.0]
+    sleeper.assert_called_once_with(2.2)
+    assert "AM2302 IIO attempt 1/5 failed" in caplog.text
+    temperature.write_text("-40000\n", encoding="ascii")
+    humidity.write_text("0\n", encoding="ascii")
+    assert pi.read_am2302(17) == [-40.0, 0.0]
+    temperature.write_text("80000\n", encoding="ascii")
+    assert pi.read_am2302(17) == [80.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("attribute", "contents"),
+    [
+        ("in_temp_input", "not-a-number"),
+        ("in_temp_input", "80001"),
+        ("in_temp_input", "-40001"),
+        ("in_humidityrelative_input", "100001"),
+        ("in_humidityrelative_input", "-1"),
+        ("in_humidityrelative_input", ""),
+    ],
+)
+def test_am2302_iio_invalid_channel_is_reported(
+    attribute, contents, monkeypatch, caplog, iio_devices
+):
+    device = iio_devices(0)
+    (device / attribute).write_text(contents, encoding="ascii")
+    sleeper = Mock()
+    bitbang = Mock()
+    monkeypatch.setattr(pi, "sleep", sleeper)
+    monkeypatch.setattr(pi, "read_am2302_bitbang", bitbang)
+    monkeypatch.setenv("YUKIMIRU_AM2302_DRIVER", "iio")
+    with pytest.raises(RuntimeError, match="AM2302 IIO read failed"):
+        pi.read_am2302(17)
+    assert sleeper.call_args_list == [call(2.2)] * 4
+    assert "AM2302 IIO attempt 5/5 failed" in caplog.text
+    bitbang.assert_not_called()
+
+
+def test_am2302_iio_timeout_and_cache_interval(monkeypatch, iio_devices):
+    device = iio_devices(0)
+    sleeper = Mock()
+    monkeypatch.setattr(pi, "sleep", sleeper)
+    monkeypatch.setattr(pi, "monotonic", Mock(side_effect=[0, 2] * 5))
+    with pytest.raises(RuntimeError, match="exceeded the cache interval"):
+        pi.read_am2302_iio(device)
+    assert sleeper.call_args_list == [call(2.2)] * 4
+
+    monkeypatch.setattr(pi, "monotonic", Mock(return_value=0))
+    timed_out = MagicMock()
+    timed_out.__truediv__.side_effect = TimeoutError("timed out")
+    with pytest.raises(RuntimeError, match="IIO read failed: timed out"):
+        pi.read_am2302_iio(timed_out)

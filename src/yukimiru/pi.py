@@ -1,6 +1,7 @@
 """Raspberry Pi 4 drivers. Optional hardware packages are loaded on demand."""
 
 import logging
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -10,6 +11,8 @@ from .sensors import SENSORS, SensorError
 
 MODEL_PATH = Path("/proc/device-tree/model")
 W1_DEVICES = Path("/sys/bus/w1/devices")
+IIO_DEVICES = Path("/sys/bus/iio/devices")
+GPIO_CONTROLLER_PHANDLE = Path("/sys/bus/gpio/devices/gpiochip0/of_node/phandle")
 AM2302_MAX_ATTEMPTS = 5
 logger = logging.getLogger(__name__)
 
@@ -156,7 +159,58 @@ def read_echo(trigger, echo):
             callback.cancel()
 
 
-def read_am2302(bcm):
+def find_am2302_iio(bcm):
+    candidates = []
+    for device in sorted(IIO_DEVICES.glob("iio:device*")):
+        try:
+            name = (device / "name").read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            continue
+        if name != "dht11" and not name.startswith("dht11@"):
+            continue
+
+        # An IIO hardware device belongs to its platform device in sysfs. Read
+        # its device-tree GPIO specifier rather than guessing the IIO index.
+        resolved = device.resolve()
+        try:
+            gpio_spec = (resolved.parent / "of_node" / "gpios").read_bytes()
+            controller = GPIO_CONTROLLER_PHANDLE.read_bytes()
+        except OSError as error:
+            raise RuntimeError(
+                f"cannot identify GPIO for AM2302 IIO device {name}"
+            ) from error
+        if len(gpio_spec) != 12 or len(controller) != 4:
+            raise RuntimeError("AM2302 IIO device has an invalid GPIO specifier")
+        if gpio_spec[:4] == controller and int.from_bytes(gpio_spec[4:8], "big") == bcm:
+            candidates.append(resolved)
+    if len(candidates) > 1:
+        raise RuntimeError(f"multiple AM2302 IIO devices for GPIO{bcm}")
+    return candidates[0] if candidates else None
+
+
+def read_am2302_iio(device):
+    for attempt in range(1, AM2302_MAX_ATTEMPTS + 1):
+        try:
+            started = monotonic()
+            temperature = int((device / "in_temp_input").read_text(encoding="ascii"))
+            humidity = int((device / "in_humidityrelative_input").read_text(encoding="ascii"))
+            # The kernel driver caches the paired sample for two seconds.
+            # Read both channels back-to-back to share the acquisition.
+            if monotonic() - started >= 2:
+                raise RuntimeError("AM2302 IIO channel reads exceeded the cache interval")
+            if not (-40_000 <= temperature <= 80_000 and 0 <= humidity <= 100_000):
+                raise ValueError("AM2302 IIO measurement out of range")
+            return [temperature / 1000, humidity / 1000]
+        except (OSError, ValueError, RuntimeError) as error:
+            logger.warning(
+                "AM2302 IIO attempt %d/%d failed: %s", attempt, AM2302_MAX_ATTEMPTS, error
+            )
+            if attempt == AM2302_MAX_ATTEMPTS:
+                raise RuntimeError(f"AM2302 IIO read failed: {error}") from error
+            sleep(2.2)
+
+
+def read_am2302_bitbang(bcm):
     import adafruit_dht
     import board
 
@@ -177,6 +231,19 @@ def read_am2302(bcm):
                 sleep(2.2)
     finally:
         sensor.exit()
+
+
+def read_am2302(bcm):
+    driver = os.environ.get("YUKIMIRU_AM2302_DRIVER", "auto")
+    if driver not in ("auto", "iio", "bitbang"):
+        raise RuntimeError("YUKIMIRU_AM2302_DRIVER must be auto, iio or bitbang")
+    if driver != "bitbang":
+        device = find_am2302_iio(bcm)
+        if device is not None:
+            return read_am2302_iio(device)
+        if driver == "iio":
+            raise RuntimeError(f"AM2302 IIO device for GPIO{bcm} not found")
+    return read_am2302_bitbang(bcm)
 
 
 class PiReader:
