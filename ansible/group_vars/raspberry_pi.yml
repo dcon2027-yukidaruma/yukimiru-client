@@ -8,4 +8,5 @@ yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
 yukimiru_device_id: roof-01
 yukimiru_ingest_token: ""
 yukimiru_upload_interval_seconds: 60
+yukimiru_max_storage_mib: 128
 yukimiru_upload_sensors: []

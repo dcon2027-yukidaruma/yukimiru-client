@@ -100,6 +100,40 @@ def test_spool_preserves_idempotency_and_conflicts(tmp_path):
     assert db_path.stat().st_mode & 0o777 == 0o600
 
 
+def test_storage_quota_reuses_pages_and_keeps_latest(tmp_path, monkeypatch):
+    path = tmp_path / "spool.db"
+    sent = []
+    monkeypatch.setattr(upload, "send", lambda _, payload, __: sent.append(payload) or 200)
+    endpoint = upload.endpoint("https://example.test/api/v1/readings")
+    with closing(upload.open_spool(path, max_storage_mib=1)) as db:
+        for minute in [*range(1, 10), 0]:
+            record = upload.normalize_record(
+                "roof-01",
+                "simulation",
+                {
+                    "recorded_at": f"2026-12-20T00:{minute:02d}:00Z",
+                    "readings": {
+                        "ds18b20": {"status": "ok", "values": {"sample": "x" * 150_000}}
+                    },
+                },
+                NOW,
+            )
+            upload.enqueue(db, record)
+            assert upload.flush(db, endpoint, "") == 0
+            assert path.stat().st_size <= 1024 * 1024
+        rows = db.execute(
+            "SELECT observed_at, uploaded FROM pending ORDER BY observed_at"
+        ).fetchall()
+        assert 1 < len(rows) < 10
+        assert rows[-1] == ("2026-12-20T00:09:00.000000Z", 1)
+        assert all(row[1] == 1 for row in rows)
+    with closing(upload.open_spool(path, max_storage_mib=1)) as db:
+        previous_count = len(sent)
+        assert upload.flush(db, endpoint, "") == 0
+        assert len(sent) == previous_count
+        assert db.execute("SELECT COUNT(*) FROM pending").fetchone() == (len(rows),)
+
+
 def test_upload_measured_uses_existing_decoder(tmp_path, monkeypatch):
     class Hardware:
         def __init__(self, **options):

@@ -79,7 +79,7 @@ def client(api, tmp_path, monkeypatch, request):
     def queued():
         with closing(sqlite3.connect(spool)) as db:
             return db.execute(
-                "SELECT payload, rejected_reason FROM pending ORDER BY id"
+                "SELECT payload, rejected_reason FROM pending WHERE uploaded=0 ORDER BY id"
             ).fetchall()
 
     return invoke, queued
@@ -105,6 +105,118 @@ def test_recording_upload_replay_file_and_idempotency(api, client, tmp_path):
         },
     )
     assert queued() == []
+    with closing(sqlite3.connect(tmp_path / "state/pending.sqlite3")) as db:
+        [(payload, uploaded)] = db.execute("SELECT payload, uploaded FROM pending").fetchall()
+        assert json.loads(payload) == requests[0][2]
+        assert uploaded == 1
+    assert invoke("--flush-only") == 0
+    assert len(requests) == 2
+
+
+def large_capture(minute, size=150_000):
+    return {
+        "recorded_at": f"2026-12-20T00:{minute:02d}:00Z",
+        "readings": {"hc_sr04": {"status": "ok", "values": {"sample": "x" * size}}},
+    }
+
+
+def history_rows(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute(
+            "SELECT observed_at, uploaded FROM pending ORDER BY observed_at, id"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_storage_rotation_keeps_newest_records(api, client, tmp_path, monkeypatch, offline):
+    _, requests, statuses = api
+    invoke, queued = client
+    monkeypatch.setenv("YUKIMIRU_MAX_STORAGE_MIB", "1")
+    spool = tmp_path / "state/pending.sqlite3"
+    # Late replay is older than all the other observations.
+    for minute in [*range(1, 10), 0]:
+        if offline:
+            statuses.append(503)
+        assert invoke("--simulation-file", "-", document=large_capture(minute)) == int(
+            offline
+        )
+        assert spool.stat().st_size <= 1024 * 1024
+    rows = history_rows(spool)
+    assert 1 < len(rows) < 10
+    assert [row[0] for row in rows] == [
+        f"2026-12-20T00:{minute:02d}:00.000000Z" for minute in range(10 - len(rows), 10)
+    ]
+    assert all(row[1] == int(not offline) for row in rows)
+    if offline:
+        assert len(queued()) == len(rows)
+        assert invoke("--flush-only") == 0
+        assert len(requests) >= len(rows)
+        assert queued() == []
+        assert history_rows(spool) == [(timestamp, 1) for timestamp, _ in rows]
+
+
+def test_lower_storage_limit_compacts_existing_history(api, client, tmp_path, monkeypatch):
+    invoke, _ = client
+    spool = tmp_path / "state/pending.sqlite3"
+    monkeypatch.setenv("YUKIMIRU_MAX_STORAGE_MIB", "2")
+    for minute in range(8):
+        assert invoke("--simulation-file", "-", document=large_capture(minute, 180_000)) == 0
+    assert spool.stat().st_size > 1024 * 1024
+    monkeypatch.setenv("YUKIMIRU_MAX_STORAGE_MIB", "1")
+    assert invoke("--flush-only") == 0
+    rows = history_rows(spool)
+    assert 1 < len(rows) < 8
+    assert rows[-1] == ("2026-12-20T00:07:00.000000Z", 1)
+    assert spool.stat().st_size <= 1024 * 1024
+
+
+def test_migrate_existing_spool_preserves_unuploaded_and_rejected_records(
+    api, client, tmp_path
+):
+    _, requests, _ = api
+    invoke, queued = client
+    spool = tmp_path / "state/pending.sqlite3"
+    spool.parent.mkdir()
+    with closing(sqlite3.connect(spool)) as db, db:
+        db.execute("""
+            CREATE TABLE pending (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL,
+                source TEXT NOT NULL, observed_at TEXT NOT NULL, payload TEXT NOT NULL,
+                rejected_reason TEXT, UNIQUE(device_id, source, observed_at)
+            )
+            """)
+        for minute, rejection in [(1, None), (2, "HTTP 409")]:
+            timestamp = f"2026-12-20T00:{minute:02d}:00.000000Z"
+            payload = {
+                "device_id": "roof-01",
+                "source": "simulation",
+                "observed_at": timestamp,
+                "readings": DOCUMENT["readings"],
+            }
+            db.execute(
+                "INSERT INTO pending(device_id,source,observed_at,payload,rejected_reason) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("roof-01", "simulation", timestamp, json.dumps(payload), rejection),
+            )
+    assert invoke("--flush-only") == 1
+    assert len(requests) == 1
+    assert queued()[0][1] == "HTTP 409"
+    assert history_rows(spool) == [
+        ("2026-12-20T00:01:00.000000Z", 1),
+        ("2026-12-20T00:02:00.000000Z", 0),
+    ]
+
+
+def test_storage_rejects_oversized_record_and_invalid_limit(api, client, tmp_path):
+    _, requests, _ = api
+    invoke, _ = client
+    spool = tmp_path / "state/pending.sqlite3"
+    assert invoke("--simulation-file", "-", document=CAPTURE) == 0
+    before = history_rows(spool)
+    assert invoke("--simulation-file", "-", document=large_capture(1, 270_000)) == 2
+    assert invoke("--max-storage-mib", "0", "--flush-only") == 2
+    assert history_rows(spool) == before
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("failure", [429, 503, None])

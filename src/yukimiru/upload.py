@@ -16,6 +16,9 @@ from .sensors import SENSORS
 STATUSES = {"ok", "disconnected", "read_error", "wiring_error"}
 REJECTED = {400, 409, 413, 415, 422}
 DEFAULT_SPOOL = Path.home() / ".local/state/yukimiru-client/pending.sqlite3"
+DEFAULT_STORAGE_MIB = 128
+MIB = 1024 * 1024
+MAX_RECORD_BYTES = 256 * 1024
 
 
 def add_arguments(parser):
@@ -25,6 +28,12 @@ def add_arguments(parser):
     )
     parser.add_argument(
         "--spool", type=Path, default=os.environ.get("YUKIMIRU_SPOOL", DEFAULT_SPOOL)
+    )
+    parser.add_argument(
+        "--max-storage-mib",
+        type=int,
+        default=os.environ.get("YUKIMIRU_MAX_STORAGE_MIB", DEFAULT_STORAGE_MIB),
+        help="maximum local SQLite storage in MiB; oldest readings are evicted",
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--simulation-file", help="replay emulator JSON; use - for stdin")
@@ -77,40 +86,125 @@ def read_simulation(file):
         return json.load(stream)
 
 
-def open_spool(path):
+def used_pages(db):
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    free = db.execute("PRAGMA freelist_count").fetchone()[0]
+    return pages - free
+
+
+def storage_target_pages(limit_pages, page_size):
+    # Leave room for one maximum-sized reading and B-tree/index changes,
+    # so even an out-of-order replay can be inserted before rotating history.
+    return limit_pages - (MAX_RECORD_BYTES + page_size - 1) // page_size - 8
+
+
+def evict_oldest(db, target_pages):
+    removed = unsent = 0
+    while used_pages(db) > target_pages:
+        oldest = db.execute(
+            "SELECT id, uploaded FROM pending ORDER BY observed_at, id LIMIT 1"
+        ).fetchone()
+        if oldest is None:
+            raise ValueError("local storage limit is too small for the database")
+        db.execute("DELETE FROM pending WHERE id=?", (oldest[0],))
+        removed += 1
+        unsent += not oldest[1]
+    return removed, unsent
+
+
+def report_eviction(removed, unsent):
+    if removed:
+        print(
+            f"yukimiru: removed {removed} oldest stored records ({unsent} not uploaded)",
+            file=sys.stderr,
+        )
+
+
+def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
+    if not 1 <= max_storage_mib <= 4096:
+        raise ValueError("--max-storage-mib must be between 1 and 4096")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.touch(mode=0o600, exist_ok=True)
     path.chmod(0o600)
-    db = sqlite3.connect(path)
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS pending (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            device_id TEXT NOT NULL,
-            source TEXT NOT NULL,
-            observed_at TEXT NOT NULL,
-            payload TEXT NOT NULL,
-            rejected_reason TEXT,
-            UNIQUE (device_id, source, observed_at)
-        )
-        """)
+    db = sqlite3.connect(path, timeout=30)
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS pending (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    rejected_reason TEXT,
+                    uploaded INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (device_id, source, observed_at)
+                )
+                """)
+            # Databases created by the previous collector contain only unsent
+            # and rejected records. Keep both when adding the uploaded flag.
+            columns = db.execute("PRAGMA table_info(pending)").fetchall()
+            if not any(column[1] == "uploaded" for column in columns):
+                db.execute(
+                    "ALTER TABLE pending ADD COLUMN uploaded INTEGER NOT NULL DEFAULT 0"
+                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS pending_observed_at ON pending(observed_at, id)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS pending_unsent ON pending(id) WHERE uploaded=0"
+            )
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        limit_pages = max_storage_mib * MIB // page_size
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            removed, unsent = evict_oldest(db, storage_target_pages(limit_pages, page_size))
+        report_eviction(removed, unsent)
+        if db.execute("PRAGMA page_count").fetchone()[0] > limit_pages:
+            # A lower configured limit may require physically shrinking the
+            # existing file. Ordinary rotation reuses freed SQLite pages.
+            db.execute("VACUUM")
+        actual_limit = db.execute(f"PRAGMA max_page_count={limit_pages}").fetchone()[0]
+        if actual_limit != limit_pages:
+            raise ValueError("could not enforce local storage limit")
+    except (OSError, ValueError, sqlite3.Error):
+        db.close()
+        raise
     return db
 
 
 def enqueue(db, record):
     key = (record["device_id"], record["source"], record["observed_at"])
     payload = json.dumps(record, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    payload_size = len(payload.encode("utf-8"))
+    if payload_size > MAX_RECORD_BYTES:
+        raise ValueError("reading exceeds the API payload limit")
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute(
+            "SELECT id, payload FROM pending "
+            "WHERE device_id=? AND source=? AND observed_at=?",
+            key,
+        ).fetchone()
+        if existing is not None:
+            if existing[1] != payload:
+                raise ValueError(
+                    "conflicting reading with the same device, source and timestamp"
+                )
+            # Preserve explicit replay of an identical previously delivered
+            # record without adding a duplicate local history entry.
+            db.execute("UPDATE pending SET uploaded=0 WHERE id=?", (existing[0],))
+            return
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        limit_pages = db.execute("PRAGMA max_page_count").fetchone()[0]
         db.execute(
-            "INSERT OR IGNORE INTO pending(device_id, source, observed_at, payload) "
+            "INSERT INTO pending(device_id, source, observed_at, payload) "
             "VALUES (?, ?, ?, ?)",
             (*key, payload),
         )
-        existing = db.execute(
-            "SELECT payload FROM pending WHERE device_id=? AND source=? AND observed_at=?",
-            key,
-        ).fetchone()
-        if existing[0] != payload:
-            raise ValueError("conflicting reading with the same device, source and timestamp")
+        removed, unsent = evict_oldest(db, storage_target_pages(limit_pages, page_size))
+    report_eviction(removed, unsent)
 
 
 def endpoint(url):
@@ -143,7 +237,8 @@ def send(parts, payload, token):
 
 def flush(db, parts, token):
     pending = db.execute(
-        "SELECT id, payload FROM pending WHERE rejected_reason IS NULL ORDER BY id LIMIT 50"
+        "SELECT id, payload FROM pending WHERE uploaded=0 AND rejected_reason IS NULL "
+        "ORDER BY id LIMIT 50"
     ).fetchall()
     for key, payload in pending:
         try:
@@ -160,14 +255,16 @@ def flush(db, parts, token):
             print(f"yukimiru: record {key} rejected (HTTP {status})", file=sys.stderr)
         elif 200 <= status < 300:
             with db:
-                db.execute("DELETE FROM pending WHERE id=?", (key,))
+                db.execute("UPDATE pending SET uploaded=1 WHERE id=?", (key,))
         else:
             print(f"yukimiru: upload failed (HTTP {status})", file=sys.stderr)
             break
     pending, rejected = db.execute(
-        "SELECT COUNT(*) - COUNT(rejected_reason), COUNT(rejected_reason) FROM pending"
+        "SELECT COUNT(*) - COUNT(rejected_reason), COUNT(rejected_reason) "
+        "FROM pending WHERE uploaded=0"
     ).fetchone()
-    print(f"Pending: {pending}; rejected: {rejected}")
+    stored = db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+    print(f"Pending: {pending}; rejected: {rejected}; stored: {stored}")
     return int(bool(pending or rejected))
 
 
@@ -176,7 +273,7 @@ def run(args, read_hardware):
         parts = endpoint(args.api_url)
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", args.device_id):
             raise ValueError("device ID must be 1–64 ASCII letters, digits, dots, _ or -")
-        with closing(open_spool(args.spool)) as db:
+        with closing(open_spool(args.spool, args.max_storage_mib)) as db:
             if not args.flush_only:
                 now = datetime.now(UTC)
                 if args.simulation_file is not None:

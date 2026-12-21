@@ -82,6 +82,7 @@ yukimiru_upload_enabled: true
 yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
 yukimiru_device_id: roof-01
 yukimiru_upload_interval_seconds: 60
+yukimiru_max_storage_mib: 128
 ```
 
 これらの変数をインベントリの対象ホストに設定します。間隔は計測・送信処理の完了から次の起動までの秒数です。既存の実機にSSH管理ユーザーと別の実行ユーザーがある場合は、`yukimiru_install_user`に実行ユーザーを設定します。OSとセンサードライバーのセットアップが済んでいれば、`yukimiru_configure_os: false`でOS設定と再起動を省略できます。別の実行ユーザーに切り替える場合はAnsibleのSSHパイプライン（`ANSIBLE_PIPELINING=true`）を使えます。
@@ -123,16 +124,39 @@ uv run --locked yukimiru upload \
 
 ### 再送とエラー
 
-計測時刻はUTCで保存し、機器ID・データ種別・計測時刻をAPI側の重複排除キーとして使います。送信済みのレコードはAPIから成功応答（2xx）を受け取った後にSQLiteから削除します。通信断・認証設定の不備・一時的なサーバーエラーなどでは未送信レコードが残り、次回の計測時に再送します。実測値は`measured`、エミュレーターのデータは`simulation`として保存します。
+計測時刻はUTCで保存し、機器ID・データ種別・計測時刻をAPI側の重複排除キーとして使います。APIから成功応答（2xx）を受け取った後も、計測結果をSQLiteに保持し、`uploaded`を1に更新します。通信断・認証設定の不備・一時的なサーバーエラーなどでは未送信レコードが残り、次回の計測時に再送します。実測値は`measured`、エミュレーターのデータは`simulation`として保存します。
 
 キューは1回の起動で最大50件を古い順に処理します。手動で再送だけを実行する場合は、同じ送信設定とSQLiteファイルを指定して`yukimiru upload --flush-only`を実行します。送信先ごとに別のキューを使ってください。
 
 - 既定のキューは`~/.local/state/yukimiru-client/pending.sqlite3`です。`--spool`または`YUKIMIRU_SPOOL`で変更できます。
-- systemdでのキューは`/var/lib/yukimiru-collector/pending.sqlite3`です。
+- systemdでの保存先は`/var/lib/yukimiru-collector/pending.sqlite3`です。Raspberry Pi OSをSDカードから起動した実機では、SDカード上に送信済み・未送信の計測履歴を保存します。
+- 既定のデータベース容量上限は128MiBです。`--max-storage-mib`または`YUKIMIRU_MAX_STORAGE_MIB`、Ansibleでは`yukimiru_max_storage_mib`で1〜4096MiBの範囲で変更できます。
+- 容量上限に近づくと計測時刻の古い順に削除し、SQLiteの空きページを再利用します。新規レコード1件とインデックスの更新領域を確保するため、実際の履歴保持容量は設定上限よりわずかに小さくなります。長期の通信断で未送信レコードが上限に達した場合も古い計測から削除され、削除件数と未送信件数をログに記録します。
 - HTTP 400・409・413・415・422の応答は`rejected_reason`に記録され、自動再送の対象から外れます。データはSQLiteに残ります。原因を調べ、再送が適切な場合は運用者が対象レコードの`rejected_reason`を`NULL`に戻して再送します。
 - 終了コードは、すべて送信済みの場合に0、未送信・拒否レコードが残る場合に1、入力・設定・ローカル保存エラーの場合に2です。
 
 送信設定やネットワークを見直す際は、キューを維持してください。
+
+### SDカードの履歴を確認する
+
+実機で次のコマンドを実行すると、SQLiteの保持件数と送信状態を確認できます。Python標準ライブラリを使用するため追加パッケージは不要です。
+
+```sh
+sudo python3.13 - <<'PY'
+import sqlite3
+
+with sqlite3.connect(
+    "file:/var/lib/yukimiru-collector/pending.sqlite3?mode=ro", uri=True
+) as db:
+    print(db.execute("""
+        SELECT count(*) AS stored, coalesce(sum(uploaded), 0) AS uploaded,
+               min(observed_at), max(observed_at)
+        FROM pending
+    """).fetchone())
+PY
+```
+
+既存の保存ファイルは自動的に移行し、残っている送信待ち・拒否レコードを引き継ぎます。
 
 ## 検証と配布
 
