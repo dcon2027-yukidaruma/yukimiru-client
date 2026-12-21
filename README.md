@@ -106,6 +106,12 @@ sudo journalctl -u yukimiru-collector.service -n 30 --no-pager
 
 停止するときはインベントリの`yukimiru_upload_enabled`を`false`にしてAnsibleを再実行します。一時停止するには、`sudo systemctl stop yukimiru-collector.timer yukimiru-collector.service`を実行します。
 
+### AM2302（温湿度センサー）の取得失敗
+
+Raspberry Pi OS Trixieでは、Adafruit DHTライブラリのbit-bang実装でAM2302のパルスを取得します。GPIOから必要な数のパルスを読み取れなかった場合やチェックサムエラー時には、2.2秒空けて最大5回まで取得を試みます。再試行のための待ち時間は最大8.8秒です。5回とも失敗した場合は、その計測を`read_error`として保存します。各試行のエラーは`journalctl -u yukimiru-collector.service`から確認できます。
+
+失敗が続く場合はDATA（GPIO17）の配線、電源と共通GND、使用センサーモジュールで必要なプルアップ抵抗の有無を確認してください。OSのスケジューリングや信号品質が影響することもあります。DHTの再計測には2秒以上の間隔が必要です。[Adafruit DHTライブラリのドキュメント](https://docs.circuitpython.org/projects/dht/en/latest/)も参照してください。
+
 ### 開発環境でrpi-emulatorのデータを送る
 
 [Webバックエンド](https://github.com/dcon2027-yukidaruma/yukimiru-web-sv)を起動し、`rpi-emulator`と`yukimiru-client`の両方を同じ親ディレクトリにチェックアウトします。それぞれで`uv sync --locked`を実行してから、クライアントのルートで次を実行します。
