@@ -10,3 +10,4 @@ yukimiru_ingest_token: ""
 yukimiru_upload_interval_seconds: 60
 yukimiru_max_storage_mib: 128
 yukimiru_upload_sensors: []
+yukimiru_am2302_iio_enabled: true

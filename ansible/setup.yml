@@ -241,6 +241,9 @@
             mode: "0644"
           register: collector_timer
 
+        - name: Manage the AM2302 driver before scheduled collection
+          ansible.builtin.import_tasks: tasks/am2302-iio.yml
+
         - name: Enable and start the collector timer
           ansible.builtin.systemd_service:
             name: yukimiru-collector.timer

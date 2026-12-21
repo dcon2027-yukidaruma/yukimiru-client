@@ -1,0 +1,203 @@
+---
+- name: Manage the AM2302 IIO driver without a reboot
+  become: true
+  block:
+    - name: Check that the collector service has been installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/yukimiru-collector.service
+      register: am2302_collector_service
+
+    - name: Require an installed collector
+      ansible.builtin.assert:
+        that: am2302_collector_service.stat.exists
+        fail_msg: Install the IIO-capable collector release before configuring its hardware driver.
+
+    - name: Ensure systemd recognizes the installed collector units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Remember the collector timer's current state
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=ActiveState, --value, yukimiru-collector.timer]
+      register: am2302_timer_state
+      changed_when: false
+      check_mode: false
+
+    - name: Configure the driver with automatic timer restoration
+      block:
+        - name: Prevent new collection runs during the GPIO change
+          ansible.builtin.systemd_service:
+            name: yukimiru-collector.timer
+            state: stopped
+          when: am2302_timer_state.stdout == 'active'
+
+        - name: Wait for any in-progress collection to finish
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --value, yukimiru-collector.service]
+          register: am2302_collector_state
+          changed_when: false
+          until: am2302_collector_state.stdout in ['inactive', 'failed']
+          retries: 150
+          delay: 5
+          when: not ansible_check_mode
+
+        - name: Remember whether IIO was already selected for this collector
+          ansible.builtin.stat:
+            path: /etc/systemd/system/yukimiru-collector.service.d/am2302-iio.conf
+          register: am2302_existing_dropin
+
+        - name: Enable the managed IIO driver
+          when: yukimiru_am2302_iio_enabled | bool
+          block:
+            - name: Check for the GPIO inspection tool
+              ansible.builtin.stat:
+                path: /usr/bin/gpioinfo
+              register: am2302_gpioinfo
+
+            - name: Install the GPIO inspection tool if necessary
+              ansible.builtin.apt:
+                name: gpiod
+                state: present
+              when: not am2302_gpioinfo.stat.exists
+
+            - name: Create directories for the root-owned IIO helper and drop-in
+              ansible.builtin.file:
+                path: "{{ item }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+              loop:
+                - /usr/local/libexec
+                - /etc/systemd/system/yukimiru-collector.service.d
+
+            - name: Install the root-owned IIO helper
+              ansible.builtin.copy:
+                src: "{{ playbook_dir }}/files/am2302-iio.py"
+                dest: /usr/local/libexec/yukimiru-am2302-iio.py
+                owner: root
+                group: root
+                mode: "0644"
+
+            - name: Install the IIO prerequisite service
+              ansible.builtin.copy:
+                src: "{{ playbook_dir }}/files/yukimiru-am2302-iio.service"
+                dest: /etc/systemd/system/yukimiru-am2302-iio.service
+                owner: root
+                group: root
+                mode: "0644"
+
+            - name: Select IIO in the collector without rewriting its secret environment file
+              ansible.builtin.copy:
+                src: "{{ playbook_dir }}/files/am2302-iio.conf"
+                dest: /etc/systemd/system/yukimiru-collector.service.d/am2302-iio.conf
+                owner: root
+                group: root
+                mode: "0644"
+
+            - name: Enable the driver at boot and start it now
+              ansible.builtin.systemd_service:
+                name: yukimiru-am2302-iio.service
+                daemon_reload: true
+                enabled: true
+                state: started
+
+            - name: Verify the driver on GPIO17 even when its service was already active
+              ansible.builtin.command:
+                argv: [/usr/bin/python3, /usr/local/libexec/yukimiru-am2302-iio.py, start]
+              register: am2302_iio_verify
+              changed_when: "'Enabled GPIO17' in am2302_iio_verify.stdout"
+              when: not ansible_check_mode
+          rescue:
+            # A first-time failure must restore the collector's prior backend
+            # before its timer is resumed. Never undo a previously managed IIO
+            # selection just because its device is temporarily unavailable.
+            - name: Undo a failed first-time IIO setup
+              when: not am2302_existing_dropin.stat.exists
+              block:
+                - name: Check whether the IIO service was installed
+                  ansible.builtin.stat:
+                    path: /etc/systemd/system/yukimiru-am2302-iio.service
+                  register: am2302_failed_service
+
+                - name: Stop the unsuccessful IIO prerequisite service
+                  ansible.builtin.systemd_service:
+                    name: yukimiru-am2302-iio.service
+                    daemon_reload: true
+                    enabled: false
+                    state: stopped
+                  when: am2302_failed_service.stat.exists
+
+                - name: Check whether the IIO helper was installed
+                  ansible.builtin.stat:
+                    path: /usr/local/libexec/yukimiru-am2302-iio.py
+                  register: am2302_failed_helper
+
+                - name: Remove any remaining overlay owned by the failed setup
+                  ansible.builtin.command:
+                    argv: [/usr/bin/python3, /usr/local/libexec/yukimiru-am2302-iio.py, stop]
+                  register: am2302_failed_stop
+                  changed_when: "'Removed this service' in am2302_failed_stop.stdout"
+                  when: am2302_failed_helper.stat.exists
+
+                - name: Restore the previous collector backend selection
+                  ansible.builtin.file:
+                    path: /etc/systemd/system/yukimiru-collector.service.d/am2302-iio.conf
+                    state: absent
+
+                - name: Reload the previous collector configuration
+                  ansible.builtin.systemd_service:
+                    daemon_reload: true
+
+            - name: Report the unsuccessful IIO configuration
+              ansible.builtin.fail:
+                msg: AM2302 IIO configuration failed. Check the failed task and IIO service journal.
+
+        - name: Disable the managed IIO driver
+          when: not yukimiru_am2302_iio_enabled | bool
+          block:
+            - name: Detect the installed driver service
+              ansible.builtin.stat:
+                path: /etc/systemd/system/yukimiru-am2302-iio.service
+              register: am2302_iio_service
+
+            - name: Stop and disable the IIO prerequisite service
+              ansible.builtin.systemd_service:
+                name: yukimiru-am2302-iio.service
+                daemon_reload: true
+                enabled: false
+                state: stopped
+              when: am2302_iio_service.stat.exists
+
+            - name: Detect the installed overlay helper
+              ansible.builtin.stat:
+                path: /usr/local/libexec/yukimiru-am2302-iio.py
+              register: am2302_iio_helper
+
+            - name: Remove any remaining overlay owned by this service
+              ansible.builtin.command:
+                argv: [/usr/bin/python3, /usr/local/libexec/yukimiru-am2302-iio.py, stop]
+              register: am2302_iio_stop
+              changed_when: "'Removed this service' in am2302_iio_stop.stdout"
+              when:
+                - am2302_iio_helper.stat.exists
+                - not ansible_check_mode
+
+            - name: Stop selecting the managed IIO backend
+              ansible.builtin.file:
+                path: /etc/systemd/system/yukimiru-collector.service.d/am2302-iio.conf
+                state: absent
+
+            - name: Reload the collector service configuration
+              ansible.builtin.systemd_service:
+                daemon_reload: true
+
+      always:
+        # A driver initialization failure must not prevent the other sensors
+        # from being recorded. Wants/After in the drop-in keeps that contract.
+        - name: Restore the timer only if it was previously active
+          ansible.builtin.systemd_service:
+            name: yukimiru-collector.timer
+            daemon_reload: true
+            state: started
+          when: am2302_timer_state.stdout == 'active'

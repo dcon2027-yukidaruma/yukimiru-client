@@ -1,0 +1,18 @@
+[Unit]
+Description=Enable the GPIO17 AM2302 IIO driver for Yukimiru
+After=local-fs.target
+Before=yukimiru-collector.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=yukimiru-am2302-iio
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /usr/local/libexec/yukimiru-am2302-iio.py start
+ExecStop=/usr/bin/python3 /usr/local/libexec/yukimiru-am2302-iio.py stop
+TimeoutStartSec=45s
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=multi-user.target
