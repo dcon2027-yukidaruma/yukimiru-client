@@ -32,6 +32,7 @@ jobs:
       - run: uv sync --locked --group ops
       - name: Check the Raspberry Pi Ansible playbook
         run: uv run --locked --group ops ansible-playbook -i ansible/inventory.example.yml ansible/setup.yml --syntax-check
+      - run: uv run --locked --group ops ansible-playbook -i ansible/inventory.example.yml ansible/pull-release.yml --syntax-check
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
       - run: >-
@@ -233,13 +234,26 @@ jobs:
               --notes "Device CLI wheel verified for commit $GITHUB_SHA."
           fi
 
+      - name: Pi SHA256 ${{ steps.release.outputs.wheel_sha256 }} ${{ steps.release.outputs.requirements_sha256 }}
+        if: vars.PI_DEPLOY_ENABLED == 'true' && vars.PI_DEPLOY_TRANSPORT == 'pull'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="offline-${GITHUB_SHA:0:12}"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > release.json
+          for file in *.whl pi-requirements.txt; do
+            digest="sha256:$(cut -d' ' -f1 "$file.sha256")"
+            jq -e --arg file "$file" --arg digest "$digest" \
+              '[.assets[] | select(.name == $file) | .digest] == [$digest]' release.json
+          done
+
   deploy-pi:
     name: Update the Raspberry Pi CLI
     needs: deliver
     if: >-
       github.repository == 'dcon2027-yukidaruma/yukimiru-client' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      vars.PI_DEPLOY_ENABLED == 'true'
+      vars.PI_DEPLOY_ENABLED == 'true' && (vars.PI_DEPLOY_TRANSPORT == '' || vars.PI_DEPLOY_TRANSPORT == 'ssh')
     environment: yukidaruma-pi
     runs-on: ubuntu-24.04
     timeout-minutes: 20

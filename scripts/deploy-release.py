@@ -132,6 +132,47 @@ def deploy(home, sha, wheel_hash, requirements_hash):
         print(f"Verified and active: {sha}")
 
 
+def poll(home):
+    """Install only the digests recorded by the successful main push workflow."""
+    sha = json.loads(fetch(f"{API}/git/ref/heads/main"))["object"]["sha"]
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ValueError("Invalid main SHA")
+    active = home / ".local/bin/yukimiru"
+    stamp = home / ".local/share/yukimiru-client/pulled"
+    if stamp.is_file() and active.is_symlink() and active.is_file():
+        if stamp.read_text() == f"{sha} {active.readlink()}":
+            print(f"Already active: {sha}")
+            return
+    url = f"{API}/actions/workflows/ci-cd.yml/runs"
+    runs = json.loads(fetch(f"{url}?event=push&branch=main&head_sha={sha}&per_page=1"))
+    if not runs["workflow_runs"] or runs["workflow_runs"][0]["status"] != "completed":
+        print(f"Waiting for CI: {sha}")
+        return
+    run = runs["workflow_runs"][0]
+    if (
+        run["head_sha"] != sha
+        or run["head_branch"] != "main"
+        or run["event"] != "push"
+        or run["conclusion"] != "success"
+    ):
+        raise ValueError("No successful push run for main")
+    jobs = json.loads(fetch(f"{API}/actions/runs/{int(run['id'])}/jobs?per_page=100"))
+    approvals = [
+        match.groups()
+        for job in jobs["jobs"]
+        if job["head_sha"] == sha
+        and job["name"] == "Wheel release"
+        and job["conclusion"] == "success"
+        for step in job["steps"]
+        if step["conclusion"] == "success"
+        and (match := re.fullmatch(r"Pi SHA256 ([a-f0-9]{64}) ([a-f0-9]{64})", step["name"]))
+    ]
+    if len(approvals) != 1:
+        raise ValueError("Expected one successful Pi SHA256 step")
+    deploy(home, sha, *approvals[0])
+    stamp.write_text(f"{sha} {active.readlink()}")
+
+
 def main():
     user = pwd.getpwuid(os.geteuid())
     if user.pw_uid == 0 or os.getuid() != user.pw_uid or sys.version_info[:2] != (3, 13):
@@ -141,7 +182,12 @@ def main():
     os.environ.clear()
     os.umask(0o077)
     os.environ.update(HOME=user.pw_dir, PATH="/usr/bin:/bin", PIP_CONFIG_FILE=os.devnull)
-    deploy(Path(user.pw_dir), *authorize(command, connection))
+    # lgpio creates its notification pipes in the working directory.
+    os.chdir(user.pw_dir)
+    if sys.argv[1:] == ["--poll"] and not command and not connection:
+        poll(Path(user.pw_dir))
+    else:
+        deploy(Path(user.pw_dir), *authorize(command, connection))
 
 
 if __name__ == "__main__":

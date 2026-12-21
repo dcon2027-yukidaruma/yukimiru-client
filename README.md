@@ -219,7 +219,24 @@ GitHub Actions はユニットテスト、行・分岐カバレッジ、ビル�
 
 ### 実機への自動配布
 
-配布用の Tailscale ノードを用意し、リポジトリ変数 `PI_DEPLOY_ENABLED` を `true` にすると、`main` への push で Release の公開まで成功した後に `Update the Raspberry Pi CLI` が実機を更新します。未設定時も Release は公開されます。PR と手動実行はテストまでです。OS・カーネル・配線設定を変更する場合は管理端末から Ansible を実行します。
+リポジトリ変数 `PI_DEPLOY_ENABLED=true` で実機への自動配布を有効にします。未設定時も Release は公開されます。PR と手動実行はテストまでです。
+
+#### 実機から取得する場合
+
+`PI_DEPLOY_TRANSPORT=pull` に設定すると、`Wheel release` が公開ファイルの SHA-256 を照合し、成功したステップ名にテスト済みのハッシュを記録します。SSH 配布ジョブはスキップされます。既にセットアップ済みの実機に対し、インベントリの `yukimiru_install_user` に既存の収集ユーザーを指定して次を実行します。収集設定と OS は変更しません。
+
+```bash
+uv run --group ops ansible-playbook -i ansible/inventory.yml ansible/pull-release.yml
+sudo systemctl start yukimiru-pull-release.service  # 以下は実機で実行
+sudo journalctl -u yukimiru-pull-release.service -n 10
+systemctl list-timers yukimiru-pull-release.timer
+```
+
+起動後と以降10分ごとに公開 API から main を確認します。最新 push の CI 成功と上記ステップを確認できた場合だけ既存の検証・切替処理を使います。検証失敗時は旧版を維持し、次回再試行します。実機側で直ちに停止するには `sudo systemctl disable --now yukimiru-pull-release.timer` を実行し、実行中のサービスがあれば停止してください。
+
+#### SSH で配布する場合
+
+`PI_DEPLOY_TRANSPORT=ssh` または未設定で、Release 公開後に `Update the Raspberry Pi CLI` が実機を更新します。
 
 配布先はランナーと同じ tailnet に参加させます。別の tailnet から[共有された端末](https://tailscale.com/docs/features/sharing)にはタグ付きランナーから接続できません。
 

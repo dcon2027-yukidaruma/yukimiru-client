@@ -246,3 +246,64 @@ def test_validate_candidate_before_switching(
         assert observed.read_text().strip() == str(old)
     assert active.readlink() == (cli if error is None else old)
     assert old.read_text() == "working"
+
+
+@pytest.mark.parametrize(
+    "case", ["running", "failed", "pr", "stale", "skipped", "duplicate", "bad", "ok"]
+)
+def test_poll_requires_successful_push_step(case, github, installed, tmp_path, monkeypatch):
+    active, old, commands = installed
+    run = dict(
+        id=7,
+        status="completed",
+        conclusion="success",
+        event="push",
+        head_sha=SHA,
+        head_branch="main",
+    )
+    step = dict(name=f"Pi SHA256 {WHEEL_HASH} {MANIFEST_HASH}", conclusion="success")
+    job = dict(name="Wheel release", conclusion="success", head_sha=SHA, steps=[step])
+    if case == "running":
+        run["status"] = "in_progress"
+    if case == "failed":
+        run["conclusion"] = "failure"
+    if case == "pr":
+        run["event"] = "pull_request"
+    if case == "stale":
+        job["head_sha"] = "b" * 40
+    if case == "skipped":
+        step["conclusion"] = "skipped"
+    if case == "duplicate":
+        job["steps"].append(step)
+    if case == "bad":
+        step["name"] = f"Pi SHA256 {'0' * 64} {MANIFEST_HASH}"
+    fetch = installer.fetch
+    calls = []
+
+    def api(url, *args):
+        calls.append(url)
+        if "/workflows/ci-cd.yml/runs?" in url:
+            return json.dumps({"workflow_runs": [run]})
+        if "/runs/7/jobs?" in url:
+            return json.dumps({"jobs": [job]})
+        return fetch(url, *args)
+
+    monkeypatch.setattr(installer, "fetch", api)
+    if case == "ok":
+        monkeypatch.setattr(installer, "command_json", lambda *_: json.loads(pins_json(14)))
+        installer.poll(tmp_path)
+        assert active.readlink() != old
+        active.resolve().parent.mkdir(parents=True, exist_ok=True)
+        active.resolve().touch()
+        calls.clear()
+        installer.poll(tmp_path)
+        assert calls == [f"{installer.API}/git/ref/heads/main"]
+        return
+    if case == "running":
+        installer.poll(tmp_path)
+    else:
+        with pytest.raises(ValueError):
+            installer.poll(tmp_path)
+    assert active.readlink() == old
+    assert not commands
+    assert not (tmp_path / ".local/share/yukimiru-client/pulled").exists()
