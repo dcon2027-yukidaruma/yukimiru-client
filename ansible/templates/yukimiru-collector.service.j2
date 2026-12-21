@@ -1,0 +1,15 @@
+[Unit]
+Description=Collect Yukimiru sensor readings and upload them
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ yukimiru_install_user }}
+EnvironmentFile=/etc/yukimiru/collector.env
+ExecStart="{{ yukimiru_bin }}/yukimiru" upload{{ ' --sensor ' ~ (yukimiru_upload_sensors | join(' --sensor ')) if yukimiru_upload_sensors else '' }}
+StateDirectory=yukimiru-collector
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=12min

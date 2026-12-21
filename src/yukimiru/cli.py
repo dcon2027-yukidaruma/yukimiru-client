@@ -2,6 +2,7 @@ import argparse
 import json
 import sys
 
+from . import upload
 from .pi import PiReader
 from .sensors import SENSORS, collect, pin_map
 
@@ -18,6 +19,17 @@ def parser() -> argparse.ArgumentParser:
     pins.add_argument("--json", action="store_true", help="print machine-readable output")
 
     hardware = sub.add_parser("read", help="read sensors from Raspberry Pi 4 hardware")
+    hardware_arguments(hardware)
+    hardware.add_argument("--json", action="store_true", help="print machine-readable output")
+    sender = sub.add_parser(
+        "upload", help="collect, persist and send readings to the Web API"
+    )
+    hardware_arguments(sender)
+    upload.add_arguments(sender)
+    return command
+
+
+def hardware_arguments(hardware):
     hardware.add_argument(
         "--ads-address",
         type=lambda value: int(value, 0),
@@ -42,13 +54,29 @@ def parser() -> argparse.ArgumentParser:
         action="append",
         help="read one sensor; repeat to select several",
     )
-    hardware.add_argument("--json", action="store_true", help="print machine-readable output")
-    return command
+
+
+def read_hardware(args):
+    if args.uart_baud <= 0:
+        raise ValueError("UART baud must be positive")
+    if len(set(args.ads_channels)) != 3:
+        raise ValueError("ADS1115 channels must be distinct")
+    reader = PiReader(
+        address=args.ads_address,
+        channels=args.ads_channels,
+        ds_id=args.ds_id,
+        uart_port=args.uart_port,
+        baud=args.uart_baud,
+    )
+    sensor_ids = list(dict.fromkeys(args.sensor)) if args.sensor else list(SENSORS)
+    return collect(reader, sensor_ids)
 
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "upload":
+            return upload.run(args, read_hardware)
         if args.command == "pins":
             mapping = pin_map()
             if args.json:
@@ -61,19 +89,7 @@ def main(argv=None) -> int:
                     )
                     print(f"{name} [{sensor['bus']}]: {pins}")
             return 0
-        if args.uart_baud <= 0:
-            raise ValueError("UART baud must be positive")
-        if len(set(args.ads_channels)) != 3:
-            raise ValueError("ADS1115 channels must be distinct")
-        reader = PiReader(
-            address=args.ads_address,
-            channels=args.ads_channels,
-            ds_id=args.ds_id,
-            uart_port=args.uart_port,
-            baud=args.uart_baud,
-        )
-        sensor_ids = list(dict.fromkeys(args.sensor)) if args.sensor else list(SENSORS)
-        readings = collect(reader, sensor_ids)
+        readings = read_hardware(args)
     except (OSError, ValueError) as error:
         print(f"yukimiru: {error}", file=sys.stderr)
         return 2

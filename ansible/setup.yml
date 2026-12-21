@@ -3,12 +3,11 @@
   hosts: raspberry_pi
   gather_facts: true
   vars:
-    yukimiru_upgrade_system: false
-    yukimiru_artifacts: "{{ playbook_dir }}/../dist"
+    yukimiru_install_home: "{{ ansible_facts.getent_passwd[yukimiru_install_user][4] }}"
     yukimiru_wheels: "{{ query('ansible.builtin.fileglob', yukimiru_artifacts ~ '/yukimiru_client-*.whl') }}"
     yukimiru_requirements: "{{ yukimiru_artifacts }}/pi-requirements.txt"
-    yukimiru_root: "{{ ansible_facts.user_dir }}/.local/share/yukimiru-client"
-    yukimiru_bin: "{{ ansible_facts.user_dir }}/.local/bin"
+    yukimiru_root: "{{ yukimiru_install_home }}/.local/share/yukimiru-client"
+    yukimiru_bin: "{{ yukimiru_install_home }}/.local/bin"
     interfaces:
       - { query: get_i2c, command: do_i2c, value: "0" }
       - { query: get_onewire, command: do_onewire, value: "0" }
@@ -22,8 +21,14 @@
           - ansible_facts.architecture == 'aarch64'
           - ansible_facts.distribution_release == 'trixie'
           - ansible_facts.user_id != 'root'
+          - yukimiru_install_user != 'root'
           - yukimiru_wheels | length == 1
         fail_msg: Use a 64-bit Trixie Pi, a non-root SSH user, and exactly one client wheel.
+
+    - name: Resolve the installation user and home directory
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ yukimiru_install_user }}"
 
     - name: Inspect the controller's wheel
       ansible.builtin.stat:
@@ -52,6 +57,7 @@
   tasks:
     - name: Configure operating system
       become: true
+      when: yukimiru_configure_os | bool
       block:
         - name: Refresh official APT package indexes
           ansible.builtin.apt:
@@ -82,9 +88,9 @@
             state: latest
           register: kernel_upgrade
 
-        - name: Grant the SSH user access to the sensors
+        - name: Grant the installation user access to the sensors
           ansible.builtin.user:
-            name: "{{ ansible_facts.user_id }}"
+            name: "{{ yukimiru_install_user }}"
             groups: [gpio, i2c, dialout]
             append: true
 
@@ -119,64 +125,142 @@
     - name: Refresh SSH session group memberships
       ansible.builtin.meta: reset_connection
 
-    - name: Create the release and executable directories
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        mode: "0755"
-      loop:
-        - "{{ yukimiru_release_dir }}"
-        - "{{ yukimiru_bin }}"
+    - name: Install and activate the selected client release
+      become: "{{ yukimiru_install_user != ansible_facts.user_id }}"
+      become_user: "{{ yukimiru_install_user }}"
+      block:
+        - name: Create the release and executable directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - "{{ yukimiru_release_dir }}"
+            - "{{ yukimiru_bin }}"
 
-    - name: Copy the client wheel and hashed dependency manifest
-      ansible.builtin.copy:
-        src: "{{ item }}"
-        dest: "{{ yukimiru_release_dir }}/{{ item | basename }}"
-        mode: "0644"
-      loop:
-        - "{{ yukimiru_wheels[0] }}"
-        - "{{ yukimiru_requirements }}"
+        - name: Copy the client wheel and hashed dependency manifest
+          become: true
+          become_user: root
+          ansible.builtin.copy:
+            src: "{{ item }}"
+            dest: "{{ yukimiru_release_dir }}/{{ item | basename }}"
+            owner: "{{ yukimiru_install_user }}"
+            mode: "0644"
+          loop:
+            - "{{ yukimiru_wheels[0] }}"
+            - "{{ yukimiru_requirements }}"
 
-    - name: Create an isolated Python environment for the release
-      ansible.builtin.command:
-        argv: [python3.13, -m, venv, "{{ yukimiru_release_dir }}/venv"]
-        creates: "{{ yukimiru_release_dir }}/venv/bin/pip"
+        - name: Create an isolated Python environment for the release
+          ansible.builtin.command:
+            argv: [python3.13, -m, venv, "{{ yukimiru_release_dir }}/venv"]
+            creates: "{{ yukimiru_release_dir }}/venv/bin/pip"
 
-    - name: Install the exact locked sensor dependencies
-      ansible.builtin.pip:
-        requirements: "{{ yukimiru_release_dir }}/pi-requirements.txt"
-        virtualenv: "{{ yukimiru_release_dir }}/venv"
-        extra_args: --require-hashes
+        - name: Install the exact locked sensor dependencies
+          ansible.builtin.pip:
+            requirements: "{{ yukimiru_release_dir }}/pi-requirements.txt"
+            virtualenv: "{{ yukimiru_release_dir }}/venv"
+            extra_args: --require-hashes
 
-    - name: Install the client wheel
-      ansible.builtin.pip:
-        name: "{{ yukimiru_release_dir }}/{{ yukimiru_wheels[0] | basename }}"
-        virtualenv: "{{ yukimiru_release_dir }}/venv"
-        extra_args: --no-deps
+        - name: Install the client wheel
+          ansible.builtin.pip:
+            name: "{{ yukimiru_release_dir }}/{{ yukimiru_wheels[0] | basename }}"
+            virtualenv: "{{ yukimiru_release_dir }}/venv"
+            extra_args: --no-deps
 
-    - name: Validate the installed dependency set
-      ansible.builtin.command:
-        argv: ["{{ yukimiru_release_dir }}/venv/bin/python", -m, pip, check]
-      changed_when: false
+        - name: Validate the installed dependency set
+          ansible.builtin.command:
+            argv: ["{{ yukimiru_release_dir }}/venv/bin/python", -m, pip, check]
+          changed_when: false
 
-    - name: Validate the Raspberry Pi sensor drivers
-      ansible.builtin.command:
-        argv:
-          - "{{ yukimiru_release_dir }}/venv/bin/python"
-          - -c
-          - "import adafruit_dht, board, gpiod, lgpio, serial; from adafruit_ads1x15.ads1115 import ADS1115"
-      changed_when: false
+        - name: Validate the Raspberry Pi sensor drivers
+          ansible.builtin.command:
+            argv:
+              - "{{ yukimiru_release_dir }}/venv/bin/python"
+              - -c
+              - "import adafruit_dht, board, gpiod, lgpio, serial; from adafruit_ads1x15.ads1115 import ADS1115"
+          changed_when: false
 
-    - name: Activate the validated client
-      ansible.builtin.file:
-        src: "{{ yukimiru_release_dir }}/venv/bin/yukimiru"
-        dest: "{{ yukimiru_bin }}/yukimiru"
-        state: link
+        - name: Activate the validated client
+          ansible.builtin.file:
+            src: "{{ yukimiru_release_dir }}/venv/bin/yukimiru"
+            dest: "{{ yukimiru_bin }}/yukimiru"
+            state: link
 
-    - name: Verify the CLI reports its GPIO assignments
-      ansible.builtin.command:
-        argv: ["{{ yukimiru_bin }}/yukimiru", pins, --json]
-      changed_when: false
+        - name: Verify the CLI reports its GPIO assignments
+          ansible.builtin.command:
+            argv: ["{{ yukimiru_bin }}/yukimiru", pins, --json]
+          changed_when: false
+
+    - name: Configure periodic uploads
+      become: true
+      when: yukimiru_upload_enabled | bool
+      block:
+        - name: Validate collector configuration
+          ansible.builtin.assert:
+            that:
+              - yukimiru_api_url is match('^https://[^/]+/api/v1/readings$')
+              - yukimiru_device_id is match('^[A-Za-z0-9_.-]{1,64}$')
+              - yukimiru_upload_interval_seconds | int >= 10
+              - yukimiru_upload_sensors | difference(['ads1115', 'ds18b20', 'uart', 'hx711_10kg', 'hx711_5kg', 'hc_sr04', 'am2302']) | length == 0
+              - yukimiru_ingest_token is match('^[A-Za-z0-9._~+/-]*=*$')
+          no_log: true
+
+        - name: Create collector configuration directory
+          ansible.builtin.file:
+            path: /etc/yukimiru
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Install collector environment
+          ansible.builtin.template:
+            src: collector.env.j2
+            dest: /etc/yukimiru/collector.env
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Install collector service
+          ansible.builtin.template:
+            src: yukimiru-collector.service.j2
+            dest: /etc/systemd/system/yukimiru-collector.service
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Install collector timer
+          ansible.builtin.template:
+            src: yukimiru-collector.timer.j2
+            dest: /etc/systemd/system/yukimiru-collector.timer
+            owner: root
+            group: root
+            mode: "0644"
+          register: collector_timer
+
+        - name: Enable and start the collector timer
+          ansible.builtin.systemd_service:
+            name: yukimiru-collector.timer
+            daemon_reload: true
+            enabled: true
+            state: "{{ 'restarted' if collector_timer.changed else 'started' }}"
+
+    - name: Look for an installed collector timer
+      ansible.builtin.stat:
+        path: /etc/systemd/system/yukimiru-collector.timer
+      register: installed_collector_timer
+      when: not yukimiru_upload_enabled | bool
+
+    - name: Stop and disable periodic uploads
+      become: true
+      ansible.builtin.systemd_service:
+        name: yukimiru-collector.timer
+        enabled: false
+        state: stopped
+      when:
+        - not yukimiru_upload_enabled | bool
+        - installed_collector_timer.stat.exists
 
     - name: Read the running kernel version
       ansible.builtin.command: uname -r

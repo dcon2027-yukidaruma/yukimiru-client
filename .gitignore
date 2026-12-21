@@ -2,9 +2,11 @@
 __pycache__/
 *.pyc
 .coverage
+.coverage.*
 htmlcov/
 coverage/
 reports/
 dist/
 .DS_Store
 ansible/inventory.local.yml
+.demo/
