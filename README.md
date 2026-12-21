@@ -1,6 +1,6 @@
 # ユキミル センサー CLI
 
-Raspberry Pi 4 上で実センサーを読み取り、結果を標準出力に表示します。開発用の Web 作業台とシミュレーション CLI は [rpi-emulator](https://github.com/dcon2027-yukidaruma/rpi-emulator) に移行しました。
+Raspberry Pi 4上で実センサーを読み取り、結果を標準出力またはWeb APIへ送信します。開発用のWeb作業台とシミュレーションCLIには[rpi-emulator](https://github.com/dcon2027-yukidaruma/rpi-emulator)を使います。
 
 ## 実機で使う
 
@@ -57,6 +57,83 @@ python3.13 -m venv .venv
 
 仮想環境を作成できない場合は Raspberry Pi OS の `python3-venv` を導入します。オフラインで設置する場合は、同じ OS と Python を使う準備機で `pip download --require-hashes -r pi-requirements.txt -d wheelhouse` を実行して依存パッケージを準備します。設置先では依存関係のインストールに `--no-index --find-links wheelhouse` を追加します。
 
+## Web APIへの定期送信
+
+`yukimiru upload`は、`read --json`と同じセンサードライバーとデコード処理で計測します。取得結果をSQLiteに保存し、1件ずつWeb APIへ送信します。センサーの一部でエラーが発生した場合も、取得できたデータとエラーをまとめて送信します。ロードセルの値は未校正のカウント値、距離はセンサーからの測定距離として記録します。
+
+### 手動で計測して送信する
+
+実機上でAPIのURLと機器IDを指定します。送信用Bearerトークンが設定されている場合は、環境変数`YUKIMIRU_INGEST_TOKEN`に設定してください。
+
+```bash
+yukimiru upload \
+  --api-url https://api.yukimiru.iy0306.com/api/v1/readings \
+  --device-id roof-01
+```
+
+送信URLと機器IDは、環境変数`YUKIMIRU_API_URL`と`YUKIMIRU_DEVICE_ID`でも設定できます。`--sensor`や`--ds-id`など、`read`と同じオプションで計測対象を指定できます。
+
+### systemdタイマーで自動計測する
+
+管理端末で[Ansibleによるセットアップ](#ansibleでセットアップ更新)と同じwheelをビルドして、ローカルのインベントリを編集します。
+
+```yaml
+yukimiru_upload_enabled: true
+yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
+yukimiru_device_id: roof-01
+yukimiru_upload_interval_seconds: 60
+```
+
+これらの変数をインベントリの対象ホストに設定します。間隔は計測・送信処理の完了から次の起動までの秒数です。既存の実機にSSH管理ユーザーと別の実行ユーザーがある場合は、`yukimiru_install_user`に実行ユーザーを設定します。OSとセンサードライバーのセットアップが済んでいれば、`yukimiru_configure_os: false`でOS設定と再起動を省略できます。別の実行ユーザーに切り替える場合はAnsibleのSSHパイプライン（`ANSIBLE_PIPELINING=true`）を使えます。
+
+送信用トークンは管理端末のAnsible Vaultに保存し、`yukimiru_ingest_token`として実行時に読み込みます。トークンをリポジトリにコミットしないでください。
+
+```bash
+uv run --locked --group ops ansible-vault create /path/to/collector-vault.yml
+# yukimiru_ingest_token を設定
+ANSIBLE_PIPELINING=true uv run --locked --group ops ansible-playbook \
+  -i ansible/inventory.local.yml ansible/setup.yml \
+  --extra-vars @/path/to/collector-vault.yml --ask-vault-pass
+```
+
+配備後は実機でタイマーのステータスと通信結果を確認できます。
+
+```bash
+systemctl status yukimiru-collector.timer
+sudo journalctl -u yukimiru-collector.service -n 30 --no-pager
+```
+
+停止するときはインベントリの`yukimiru_upload_enabled`を`false`にしてAnsibleを再実行します。一時停止するには、`sudo systemctl stop yukimiru-collector.timer yukimiru-collector.service`を実行します。
+
+### 開発環境でrpi-emulatorのデータを送る
+
+[Webバックエンド](https://github.com/dcon2027-yukidaruma/yukimiru-web-sv)を起動し、`rpi-emulator`と`yukimiru-client`の両方を同じ親ディレクトリにチェックアウトします。それぞれで`uv sync --locked`を実行してから、クライアントのルートで次を実行します。
+
+```bash
+mkdir -p .demo
+../rpi-emulator/.venv/bin/rpi-emulator simulate --preset normal --json > .demo/readings.json
+uv run --locked yukimiru upload \
+  --api-url http://127.0.0.1:8080/api/v1/readings \
+  --device-id roof-01 \
+  --simulation-file .demo/readings.json \
+  --spool .demo/outbox.sqlite3
+```
+
+`--simulation-file`を使うと、データ種別は常に`simulation`（シミュレーション）になります。エミュレーターの`--preset disconnected`、`miswired`、`bad-data`ではセンサーエラーを再現できます。この場合もJSONが出力され、エミュレーターの終了コードは1になります。エミュレーターの`capture`で保存されたJSONを指定すれば、記録時刻を維持して履歴を再送できます。ファイル指定に`-`を使うと標準入力から読み込みます。
+
+### 再送とエラー
+
+計測時刻はUTCで保存し、機器ID・データ種別・計測時刻をAPI側の重複排除キーとして使います。送信済みのレコードはAPIから成功応答（2xx）を受け取った後にSQLiteから削除します。通信断・認証設定の不備・一時的なサーバーエラーなどでは未送信レコードが残り、次回の計測時に再送します。実測値は`measured`、エミュレーターのデータは`simulation`として保存します。
+
+キューは1回の起動で最大50件を古い順に処理します。手動で再送だけを実行する場合は、同じ送信設定とSQLiteファイルを指定して`yukimiru upload --flush-only`を実行します。送信先ごとに別のキューを使ってください。
+
+- 既定のキューは`~/.local/state/yukimiru-client/pending.sqlite3`です。`--spool`または`YUKIMIRU_SPOOL`で変更できます。
+- systemdでのキューは`/var/lib/yukimiru-collector/pending.sqlite3`です。
+- HTTP 400・409・413・415・422の応答は`rejected_reason`に記録され、自動再送の対象から外れます。データはSQLiteに残ります。原因を調べ、再送が適切な場合は運用者が対象レコードの`rejected_reason`を`NULL`に戻して再送します。
+- 終了コードは、すべて送信済みの場合に0、未送信・拒否レコードが残る場合に1、入力・設定・ローカル保存エラーの場合に2です。
+
+送信設定やネットワークを見直す際は、キューを維持してください。
+
 ## 検証と配布
 
 ```bash
@@ -64,8 +141,12 @@ uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run pytest tests/unit --cov
+uv run pytest tests/collector --collector-mode=integration --cov=yukimiru.upload
+uv run pytest tests/collector --collector-mode=e2e --cov=yukimiru.upload
 uv build --wheel --no-sources
 ```
+
+単体テストはクライアント全体、結合テストとE2Eテストはコレクター（`yukimiru.upload`）の行・分岐カバレッジをそれぞれ80%以上にします。結合テストはローカルHTTPサーバーとSQLiteを実際に使い、E2EテストはCLIの別プロセスを起動して、rpi-emulatorの正常・全欠測・誤配線・異常応答を確認します。隣接するディレクトリにエミュレーターをセットアップするか、環境変数`RPI_EMULATOR_CLI`で実行ファイルを指定してください。実機のセンサー検証は下記のPi 4ゲストテストと実機計測で行います。
 
 GitHub Actions はユニットテスト、行・分岐カバレッジ、ビルド、wheel のコマンド起動確認を実行します。全チェックを通過した `main` の wheel と SHA-256 は GitHub Releases に配布されます。
 

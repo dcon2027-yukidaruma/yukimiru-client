@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically collect Yukimiru sensor readings
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec={{ yukimiru_upload_interval_seconds | int }}s
+Unit=yukimiru-collector.service
+
+[Install]
+WantedBy=timers.target

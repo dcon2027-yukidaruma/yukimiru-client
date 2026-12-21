@@ -41,6 +41,7 @@ testpaths = ["tests"]
 [tool.coverage.run]
 branch = true
 source = ["yukimiru"]
+patch = ["subprocess"]
 
 [tool.coverage.report]
 fail_under = 80

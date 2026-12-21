@@ -5,3 +5,7 @@ all:
         raspberry-pi:
           ansible_host: raspberrypi.local
           ansible_user: pi
+          yukimiru_upload_enabled: false
+          yukimiru_device_id: roof-01
+          yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
+          yukimiru_upload_interval_seconds: 60

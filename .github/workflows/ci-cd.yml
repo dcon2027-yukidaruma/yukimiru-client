@@ -41,19 +41,7 @@ jobs:
       - name: Enforce line and branch coverage separately
         if: ${{ !cancelled() && hashFiles('coverage/coverage.json') != '' }}
         run: |
-          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-
-          totals = json.loads(Path("coverage/coverage.json").read_text())["totals"]
-          metrics = {
-              "Line": 100 * totals["covered_lines"] / max(1, totals["num_statements"]),
-              "Branch": 100 * totals["covered_branches"] / max(1, totals["num_branches"]),
-          }
-          for name, coverage in metrics.items():
-              print(f"{name} coverage: {coverage:.2f}%")
-          raise SystemExit(int(min(metrics.values()) < 80))
-          PY
+          python scripts/check-coverage.py coverage/coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && hashFiles('coverage/coverage.json') != '' }}
@@ -99,6 +87,60 @@ jobs:
           UV_OFFLINE=1 uv pip install --no-index --python "$test_env/bin/python" dist/*.whl
           "$test_env/bin/yukimiru" pins --json | jq -e '.uart.pins.tx.bcm == 14'
           "$test_env/bin/yukimiru" read --help | grep -F -- '--uart-baud'
+          "$test_env/bin/yukimiru" upload --help | grep -F -- '--simulation-file'
+
+  collector:
+    name: Collector ${{ matrix.label }} coverage
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: integration
+            label: integration
+          - mode: e2e
+            label: E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+      - run: uv sync --locked
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.mode == 'e2e'
+        with:
+          repository: dcon2027-yukidaruma/rpi-emulator
+          ref: c8eefaa44170d9a1c6c3adb79cbeff4075110424
+          path: rpi-emulator
+          persist-credentials: false
+      - run: uv sync --locked --no-dev
+        if: matrix.mode == 'e2e'
+        working-directory: rpi-emulator
+      - name: Collect independent uploader coverage
+        env:
+          RPI_EMULATOR_CLI: ${{ github.workspace }}/rpi-emulator/.venv/bin/rpi-emulator
+        run: >-
+          uv run --locked pytest tests/collector --collector-mode=${{ matrix.mode }}
+          --cov=yukimiru.upload --cov-report=term-missing
+          --cov-report=json:coverage/collector.json --cov-report=html:coverage/html
+      - name: Enforce line and branch coverage separately
+        if: ${{ !cancelled() && hashFiles('coverage/collector.json') != '' }}
+        run: |
+          python scripts/check-coverage.py coverage/collector.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('coverage/collector.json') != '' }}
+        with:
+          name: collector-coverage-${{ matrix.mode }}
+          path: coverage/
+          retention-days: 14
 
   pi4:
     name: Run the candidate wheel in Raspberry Pi OS
@@ -150,7 +192,7 @@ jobs:
   deliver:
     name: Wheel release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, e2e, pi4]
+    needs: [checks, e2e, pi4, collector]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
