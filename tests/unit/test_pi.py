@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock, call
 import pytest
 
 from yukimiru import pi
-from yukimiru.sensors import SENSORS, SensorError, collect
+from yukimiru.sensors import SENSORS, Sensor, SensorError, collect
 
 
 def test_supported_model_and_missing_or_wrong_model(monkeypatch, tmp_path):
@@ -21,12 +21,12 @@ def test_supported_model_and_missing_or_wrong_model(monkeypatch, tmp_path):
     pi.require_pi4()
 
 
-def test_pi_reader_uses_configured_interfaces(monkeypatch):
+def test_pi_reader_uses_configured_interfaces_and_decodes_every_sensor(monkeypatch):
     monkeypatch.setattr(pi, "require_pi4", Mock())
     handlers = {
         "read_ads1115": Mock(return_value=[1, 2, 3]),
         "read_ds18b20": Mock(return_value="crc YES\nt=18000"),
-        "read_uart": Mock(return_value="cd"),
+        "read_uart": Mock(return_value="ff 07 a1 a7"),
         "read_hx711": Mock(return_value=100),
         "read_echo": Mock(return_value=1_000_000),
         "read_am2302": Mock(return_value=[20, 50]),
@@ -36,8 +36,9 @@ def test_pi_reader_uses_configured_interfaces(monkeypatch):
     reader = pi.PiReader(
         address=0x49, channels=(1, 2, 3), ds_id="28-demo", uart_port="/dev/test", baud=4800
     )
+    readings = collect(reader, list(SENSORS))
     for name in SENSORS:
-        assert reader.read(name) is not None
+        assert readings[name]["status"] == "ok", (name, readings[name])
     handlers["read_ads1115"].assert_called_once_with(0x49, (1, 2, 3))
     handlers["read_ds18b20"].assert_called_once_with("28-demo")
     handlers["read_uart"].assert_called_once_with("/dev/test", 4800)
@@ -48,6 +49,32 @@ def test_pi_reader_uses_configured_interfaces(monkeypatch):
     with pytest.raises(SensorError, match="missing device") as error:
         reader.read("uart")
     assert error.value.status == "read_error"
+
+
+@pytest.mark.parametrize("pins", [None, {"data": 17}, {"dt": 13, "sck": 19}])
+def test_missing_driver_skips_gpio_and_preserves_other_readings(monkeypatch, pins):
+    name = "hx711_future"
+    if pins is not None:
+        monkeypatch.setitem(SENSORS, name, Sensor("Future", "GPIO", pins))
+    monkeypatch.setattr(pi, "require_pi4", Mock())
+    monkeypatch.setattr(pi, "read_am2302", Mock(return_value=[20, 50]))
+    monkeypatch.setattr(pi, "read_ds18b20", Mock(return_value="crc YES\nt=18000"))
+    monkeypatch.setattr(pi, "read_hx711", Mock(return_value=100))
+    reader = pi.PiReader(
+        address=0x48, channels=(0, 1, 2), ds_id=None, uart_port="/dev/test", baud=115200
+    )
+
+    readings = collect(reader, ["am2302", name, "ds18b20"])
+
+    pi.read_hx711.assert_not_called()
+    pi.read_am2302.assert_called_once_with(17)
+    assert readings[name]["status"] == "read_error"
+    assert name in readings[name]["error"]
+    assert readings["am2302"] == {
+        "status": "ok",
+        "values": {"temperature_c": 20, "humidity_percent": 50},
+    }
+    assert readings["ds18b20"] == {"status": "ok", "values": {"temperature_c": 18.0}}
 
 
 def test_driver_releases_i2c_on_success_and_failure(monkeypatch):

@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,6 +111,12 @@ def test_size_and_both_digests(github, monkeypatch):
 
 
 @pytest.fixture
+def release_dir(tmp_path):
+    releases = tmp_path / ".local/share/yukimiru-client/releases"
+    return releases / f"{WHEEL_HASH[:16]}-{MANIFEST_HASH[:16]}"
+
+
+@pytest.fixture
 def installed(tmp_path, monkeypatch):
     active = tmp_path / ".local/bin/yukimiru"
     active.parent.mkdir(parents=True)
@@ -122,12 +129,10 @@ def installed(tmp_path, monkeypatch):
 
 
 def test_switch_after_checks_and_leave_current_release_intact(
-    github, installed, tmp_path, monkeypatch
+    github, installed, tmp_path, monkeypatch, release_dir
 ):
     active, old, commands = installed
-    release = tmp_path / ".local/share/yukimiru-client/releases"
-    release /= f"{WHEEL_HASH[:16]}-{MANIFEST_HASH[:16]}"
-    cli = release / "venv/bin/yukimiru"
+    cli = release_dir / "venv/bin/yukimiru"
 
     def pins(*args):
         assert args == (cli, "pins", "--json")
@@ -138,10 +143,10 @@ def test_switch_after_checks_and_leave_current_release_intact(
     monkeypatch.setattr(installer, "command_json", pins)
     installer.deploy(tmp_path, *REQUEST)
     assert active.readlink() == cli
-    assert (release / WHEEL).read_bytes() == b"wheel"
-    assert (release / MANIFEST).read_bytes() == b"manifest"
-    assert commands[1][-3:] == ("--require-hashes", "-r", release / MANIFEST)
-    assert commands[2][-3:] == ("--no-deps", "--no-index", release / WHEEL)
+    assert (release_dir / WHEEL).read_bytes() == b"wheel"
+    assert (release_dir / MANIFEST).read_bytes() == b"manifest"
+    assert commands[1][-3:] == ("--require-hashes", "-r", release_dir / MANIFEST)
+    assert commands[2][-3:] == ("--no-deps", "--no-index", release_dir / WHEEL)
     assert commands[3][-2:] == ("pip", "check")
     assert "lgpio" in commands[4][-1]
     expected = cli
@@ -177,3 +182,67 @@ def test_keep_previous_release_on_failure(github, installed, tmp_path, monkeypat
         assert not commands
     assert active.readlink() == old
     assert active.read_text() == "working"
+
+
+def activate_with_ansible(tmp_path, run_playbook, release, active):
+    tasks = SCRIPT.parents[1] / "ansible/tasks/activate-release.yml"
+    playbook = tmp_path / "activate.yml"
+    playbook.write_text(
+        "- hosts: localhost\n"
+        "  gather_facts: false\n"
+        "  tasks:\n"
+        f"    - ansible.builtin.import_tasks: {tasks}\n"
+    )
+    return run_playbook(
+        playbook,
+        variables={"yukimiru_release_dir": str(release), "yukimiru_bin": str(active.parent)},
+    )
+
+
+def pins_json(tx):
+    return json.dumps({"uart": {"pins": {"tx": {"bcm": tx}}}})
+
+
+@pytest.mark.parametrize("method", ["ansible", "ssh"])
+@pytest.mark.parametrize(
+    ("status", "output", "error"),
+    [
+        pytest.param(None, pins_json(14), PermissionError, id="not-executable"),
+        pytest.param(1, pins_json(14), subprocess.CalledProcessError, id="cli-error"),
+        pytest.param(0, "{", json.JSONDecodeError, id="invalid-json"),
+        pytest.param(0, "{}", KeyError, id="missing-uart"),
+        pytest.param(0, pins_json(15), ValueError, id="wrong-tx"),
+        pytest.param(0, pins_json("14"), ValueError, id="string-tx"),
+        pytest.param(0, pins_json(14), None, id="valid"),
+    ],
+)
+def test_validate_candidate_before_switching(
+    method, status, output, error, github, installed, tmp_path, release_dir, run_playbook
+):
+    active, old, _ = installed
+    cli = release_dir / "venv/bin/yukimiru"
+    cli.parent.mkdir(parents=True)
+    observed = tmp_path / "active-during-check"
+    cli.write_text(
+        "#!/bin/sh\n"
+        'set -eu\n[ "$*" = "pins --json" ]\n'
+        f"readlink {shlex.quote(str(active))} > {shlex.quote(str(observed))}\n"
+        f"printf '%s\\n' {shlex.quote(output)}\n"
+        f"exit {status or 0}\n"
+    )
+    cli.chmod(0o644 if status is None else 0o755)
+
+    if method == "ansible":
+        result = activate_with_ansible(tmp_path, run_playbook, release_dir, active)
+        assert observed.exists() == (status is not None), result.stdout
+        assert (result.returncode == 0) == (error is None), result.stdout
+    elif error is None:
+        installer.deploy(tmp_path, *REQUEST)
+    else:
+        with pytest.raises(error):
+            installer.deploy(tmp_path, *REQUEST)
+
+    if status is not None:
+        assert observed.read_text().strip() == str(old)
+    assert active.readlink() == (cli if error is None else old)
+    assert old.read_text() == "working"

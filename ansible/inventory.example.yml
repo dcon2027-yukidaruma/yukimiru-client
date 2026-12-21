@@ -10,4 +10,6 @@ all:
           yukimiru_api_url: https://api.yukimiru.iy0306.com/api/v1/readings
           yukimiru_upload_interval_seconds: 60
           yukimiru_max_storage_mib: 128
+          # DS18B20を複数接続する場合は、計測対象のIDを指定します。
+          # yukimiru_ds_id: "28-00000abcdef0"
           yukimiru_am2302_iio_enabled: true

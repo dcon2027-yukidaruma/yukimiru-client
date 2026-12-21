@@ -112,10 +112,17 @@ def evict_oldest(db, target_pages):
     return removed, unsent
 
 
+def rotate_history(db):
+    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+    limit_pages = db.execute("PRAGMA max_page_count").fetchone()[0]
+    return evict_oldest(db, storage_target_pages(limit_pages, page_size))
+
+
 def report_eviction(removed, unsent):
     if removed:
         print(
-            f"yukimiru: removed {removed} oldest stored records ({unsent} not uploaded)",
+            f"yukimiru: storage limit reached, removed {removed} oldest stored records "
+            f"({unsent} not uploaded)",
             file=sys.stderr,
         )
 
@@ -157,13 +164,14 @@ def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
             )
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         limit_pages = max_storage_mib * MIB // page_size
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            removed, unsent = evict_oldest(db, storage_target_pages(limit_pages, page_size))
-        report_eviction(removed, unsent)
         if db.execute("PRAGMA page_count").fetchone()[0] > limit_pages:
-            # A lower configured limit may require physically shrinking the
-            # existing file. Ordinary rotation reuses freed SQLite pages.
+            # Only a reduced limit requires immediate rotation and compaction.
+            # Otherwise flush-only can still retry an interrupted replay.
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                target_pages = storage_target_pages(limit_pages, page_size)
+                removed, unsent = evict_oldest(db, target_pages)
+            report_eviction(removed, unsent)
             db.execute("VACUUM")
         actual_limit = db.execute(f"PRAGMA max_page_count={limit_pages}").fetchone()[0]
         if actual_limit != limit_pages:
@@ -195,16 +203,18 @@ def enqueue(db, record):
             # Preserve explicit replay of an identical previously delivered
             # record without adding a duplicate local history entry.
             db.execute("UPDATE pending SET uploaded=0 WHERE id=?", (existing[0],))
-            return
-        page_size = db.execute("PRAGMA page_size").fetchone()[0]
-        limit_pages = db.execute("PRAGMA max_page_count").fetchone()[0]
-        db.execute(
+            return existing[0]
+        # Reclaim the reserve if several records are queued without flushing.
+        # The new reading can use it until its first delivery attempt, even
+        # when replaying an observation older than the entire stored history.
+        removed, unsent = rotate_history(db)
+        inserted = db.execute(
             "INSERT INTO pending(device_id, source, observed_at, payload) "
             "VALUES (?, ?, ?, ?)",
             (*key, payload),
         )
-        removed, unsent = evict_oldest(db, storage_target_pages(limit_pages, page_size))
     report_eviction(removed, unsent)
+    return inserted.lastrowid
 
 
 def endpoint(url):
@@ -235,11 +245,16 @@ def send(parts, payload, token):
         return connection.getresponse().status
 
 
-def flush(db, parts, token):
-    pending = db.execute(
-        "SELECT id, payload FROM pending WHERE uploaded=0 AND rejected_reason IS NULL "
-        "ORDER BY id LIMIT 50"
-    ).fetchall()
+def flush(db, parts, token, *, priority_id=None):
+    # Look up this run's reading separately to avoid sorting the entire backlog.
+    eligible = "SELECT id, payload FROM pending WHERE uploaded=0 AND rejected_reason IS NULL"
+    pending = db.execute(f"{eligible} AND id=?", (priority_id,)).fetchall()
+    pending.extend(
+        db.execute(
+            f"{eligible} AND id IS NOT ? ORDER BY id LIMIT ?",
+            (priority_id, 50 - len(pending)),
+        )
+    )
     for key, payload in pending:
         try:
             status = send(parts, payload, token)
@@ -259,13 +274,17 @@ def flush(db, parts, token):
         else:
             print(f"yukimiru: upload failed (HTTP {status})", file=sys.stderr)
             break
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        removed, unsent = rotate_history(db)
+    report_eviction(removed, unsent)
     pending, rejected = db.execute(
         "SELECT COUNT(*) - COUNT(rejected_reason), COUNT(rejected_reason) "
         "FROM pending WHERE uploaded=0"
     ).fetchone()
     stored = db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
     print(f"Pending: {pending}; rejected: {rejected}; stored: {stored}")
-    return int(bool(pending or rejected))
+    return int(bool(pending or rejected or unsent))
 
 
 def run(args, read_hardware):
@@ -274,6 +293,7 @@ def run(args, read_hardware):
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", args.device_id):
             raise ValueError("device ID must be 1–64 ASCII letters, digits, dots, _ or -")
         with closing(open_spool(args.spool, args.max_storage_mib)) as db:
+            priority_id = None
             if not args.flush_only:
                 now = datetime.now(UTC)
                 if args.simulation_file is not None:
@@ -287,8 +307,10 @@ def run(args, read_hardware):
                     record = normalize_record(
                         args.device_id, "measured", {"readings": read_hardware(args)}, now
                     )
-                enqueue(db, record)
-            return flush(db, parts, os.environ.get("YUKIMIRU_INGEST_TOKEN"))
+                priority_id = enqueue(db, record)
+            return flush(
+                db, parts, os.environ.get("YUKIMIRU_INGEST_TOKEN"), priority_id=priority_id
+            )
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"yukimiru: {error}", file=sys.stderr)
         return 2

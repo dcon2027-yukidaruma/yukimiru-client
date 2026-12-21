@@ -15,6 +15,41 @@
       - { query: get_serial_hw, command: do_serial_hw, value: "0" }
 
   pre_tasks:
+    - name: Validate collector configuration before changing the device
+      when: yukimiru_upload_enabled | bool
+      tags: [validate_upload]
+      ansible.builtin.assert:
+        that:
+          - yukimiru_api_url is regex('https://[^/@?#\s]+/api/v1/readings', match_type='fullmatch')
+          - yukimiru_api_url | urlsplit('hostname') is not none
+          - yukimiru_device_id is not none
+          - yukimiru_device_id is regex('[A-Za-z0-9_.-]{1,64}', match_type='fullmatch')
+          - yukimiru_upload_interval_seconds | int >= 10
+          - yukimiru_max_storage_mib | int >= 1
+          - yukimiru_max_storage_mib | int <= 4096
+          - yukimiru_upload_sensors | difference(['ads1115', 'ds18b20', 'uart', 'hx711_10kg', 'hx711_5kg', 'hc_sr04', 'am2302']) | length == 0
+
+    - name: Validate upload authentication before changing the device
+      when: yukimiru_upload_enabled | bool
+      tags: [validate_upload]
+      block:
+        - name: Check the Bearer token or explicit development exception
+          ansible.builtin.assert:
+            that:
+              - yukimiru_ingest_token is string
+              - >-
+                yukimiru_ingest_token is regex('[A-Za-z0-9._~+/-]+=*', match_type='fullmatch') or
+                (yukimiru_ingest_token == '' and yukimiru_allow_unauthenticated_upload | bool and
+                 yukimiru_api_url | urlsplit('hostname') | lower | trim('.') != 'api.yukimiru.iy0306.com')
+          no_log: true
+      rescue:
+        - name: Explain how to configure upload authentication
+          ansible.builtin.fail:
+            msg: >-
+              Periodic uploads require a non-empty, valid yukimiru_ingest_token.
+              Check that the Ansible Vault variables are loaded.
+              Only non-production endpoints may opt in to yukimiru_allow_unauthenticated_upload.
+
     - name: Validate the target and the release artifact selection
       ansible.builtin.assert:
         that:
@@ -24,6 +59,15 @@
           - yukimiru_install_user != 'root'
           - yukimiru_wheels | length == 1
         fail_msg: Use a 64-bit Trixie Pi, a non-root SSH user, and exactly one client wheel.
+
+    - name: Validate the DS18B20 ID for periodic uploads
+      ansible.builtin.assert:
+        that:
+          - yukimiru_ds_id is string
+          - yukimiru_ds_id == '' or yukimiru_ds_id is regex('28-[0-9a-f]{12}', match_type='fullmatch')
+        fail_msg: Leave yukimiru_ds_id empty or use 28- followed by 12 lowercase hexadecimal digits.
+      when: yukimiru_upload_enabled | bool
+      tags: [validate_ds_id]
 
     - name: Resolve the installation user and home directory
       ansible.builtin.getent:
@@ -180,33 +224,13 @@
               - "import adafruit_dht, board, gpiod, lgpio, serial; from adafruit_ads1x15.ads1115 import ADS1115"
           changed_when: false
 
-        - name: Activate the validated client
-          ansible.builtin.file:
-            src: "{{ yukimiru_release_dir }}/venv/bin/yukimiru"
-            dest: "{{ yukimiru_bin }}/yukimiru"
-            state: link
-
-        - name: Verify the CLI reports its GPIO assignments
-          ansible.builtin.command:
-            argv: ["{{ yukimiru_bin }}/yukimiru", pins, --json]
-          changed_when: false
+        - name: Check the candidate CLI before activating it
+          ansible.builtin.import_tasks: tasks/activate-release.yml
 
     - name: Configure periodic uploads
       become: true
       when: yukimiru_upload_enabled | bool
       block:
-        - name: Validate collector configuration
-          ansible.builtin.assert:
-            that:
-              - yukimiru_api_url is match('^https://[^/]+/api/v1/readings$')
-              - yukimiru_device_id is match('^[A-Za-z0-9_.-]{1,64}$')
-              - yukimiru_upload_interval_seconds | int >= 10
-              - yukimiru_max_storage_mib | int >= 1
-              - yukimiru_max_storage_mib | int <= 4096
-              - yukimiru_upload_sensors | difference(['ads1115', 'ds18b20', 'uart', 'hx711_10kg', 'hx711_5kg', 'hc_sr04', 'am2302']) | length == 0
-              - yukimiru_ingest_token is match('^[A-Za-z0-9._~+/-]*=*$')
-          no_log: true
-
         - name: Create collector configuration directory
           ansible.builtin.file:
             path: /etc/yukimiru
