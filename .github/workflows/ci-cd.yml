@@ -176,6 +176,7 @@ jobs:
           path: .pi4-ci/seed.tar
           key: ${{ steps.pi4-cache.outputs.cache-primary-key }}
       - name: Exercise the wheel over virtual UART and read back the microSD
+        shell: bash
         working-directory: rpi-emulator
         run: |
           wheels=(../dist/*.whl)

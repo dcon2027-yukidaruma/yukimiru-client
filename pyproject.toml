@@ -23,7 +23,7 @@ pi = [
 yukimiru = "yukimiru.cli:entrypoint"
 
 [dependency-groups]
-dev = ["pytest>=9,<10", "pytest-cov>=7,<8", "ruff>=0.17,<1"]
+dev = ["pytest>=9,<10", "pytest-cov>=7,<8", "pyyaml>=6,<7", "ruff>=0.17,<1"]
 ops = ["ansible-core>=2.22,<2.23"]
 
 [tool.hatch.build.targets.wheel]
