@@ -118,13 +118,19 @@ def rotate_history(db):
     return evict_oldest(db, storage_target_pages(limit_pages, page_size))
 
 
-def report_eviction(removed, unsent):
-    if removed:
-        print(
-            f"yukimiru: storage limit reached, removed {removed} oldest stored records "
-            f"({unsent} not uploaded)",
-            file=sys.stderr,
-        )
+class Spool(sqlite3.Connection):
+    """Count committed losses from opening the queue through the next flush."""
+
+    evicted_unsent = 0
+
+    def report_eviction(self, removed, unsent):
+        self.evicted_unsent += unsent
+        if removed:
+            print(
+                f"yukimiru: storage limit reached, removed {removed} oldest stored records "
+                f"({unsent} not uploaded)",
+                file=sys.stderr,
+            )
 
 
 def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
@@ -133,7 +139,7 @@ def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.touch(mode=0o600, exist_ok=True)
     path.chmod(0o600)
-    db = sqlite3.connect(path, timeout=30)
+    db = sqlite3.connect(path, timeout=30, factory=Spool)
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -171,7 +177,7 @@ def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
                 db.execute("BEGIN IMMEDIATE")
                 target_pages = storage_target_pages(limit_pages, page_size)
                 removed, unsent = evict_oldest(db, target_pages)
-            report_eviction(removed, unsent)
+            db.report_eviction(removed, unsent)
             db.execute("VACUUM")
         actual_limit = db.execute(f"PRAGMA max_page_count={limit_pages}").fetchone()[0]
         if actual_limit != limit_pages:
@@ -213,7 +219,7 @@ def enqueue(db, record):
             "VALUES (?, ?, ?, ?)",
             (*key, payload),
         )
-    report_eviction(removed, unsent)
+    db.report_eviction(removed, unsent)
     return inserted.lastrowid
 
 
@@ -277,14 +283,18 @@ def flush(db, parts, token, *, priority_id=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         removed, unsent = rotate_history(db)
-    report_eviction(removed, unsent)
+    db.report_eviction(removed, unsent)
     pending, rejected = db.execute(
         "SELECT COUNT(*) - COUNT(rejected_reason), COUNT(rejected_reason) "
         "FROM pending WHERE uploaded=0"
     ).fetchone()
     stored = db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
-    print(f"Pending: {pending}; rejected: {rejected}; stored: {stored}")
-    return int(bool(pending or rejected or unsent))
+    lost = db.evicted_unsent
+    print(
+        f"Pending: {pending}; rejected: {rejected}; stored: {stored}; evicted unsent: {lost}"
+    )
+    db.evicted_unsent = 0
+    return int(bool(pending or rejected or lost))
 
 
 def run(args, read_hardware):

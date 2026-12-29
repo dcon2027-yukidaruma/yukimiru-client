@@ -112,6 +112,47 @@ def large_replay(minute):
     )
 
 
+@pytest.mark.parametrize("already_sent", [0, 2, 4])
+def test_flush_reports_unsent_evictions_when_limit_is_lowered(
+    tmp_path, monkeypatch, capsys, already_sent
+):
+    path = tmp_path / "spool.db"
+    sent = []
+
+    def send(parts, payload, token):
+        sent.append(json.loads(payload)["observed_at"])
+        return 200
+
+    monkeypatch.setattr(upload, "send", send)
+    with closing(upload.open_spool(path, max_storage_mib=2)) as db:
+        for minute in range(8):
+            upload.enqueue(db, large_replay(minute))
+            if minute + 1 == already_sent:
+                assert upload.flush(db, None, "") == 0
+    assert upload.MIB < path.stat().st_size <= 2 * upload.MIB
+    sent.clear()
+    capsys.readouterr()
+    command = [
+        "upload",
+        "--api-url",
+        "https://example.test/api/v1/readings",
+        "--flush-only",
+        "--spool",
+        str(path),
+        "--max-storage-mib",
+        "1",
+    ]
+    lost = 4 - already_sent
+    assert cli.main(command) == int(lost > 0)
+    output = capsys.readouterr()
+    assert f"removed 4 oldest stored records ({lost} not uploaded)" in output.err
+    assert f"evicted unsent: {lost}" in output.out
+    assert sent == [large_replay(minute)["observed_at"] for minute in range(4, 8)]
+    assert path.stat().st_size <= upload.MIB
+    assert cli.main(command) == 0
+    assert len(sent) == 4
+
+
 @pytest.mark.parametrize("replay_status", [200, 503, 422, None])
 def test_storage_quota_reuses_pages_and_keeps_latest(
     tmp_path, monkeypatch, capsys, replay_status
@@ -170,6 +211,8 @@ def test_storage_reserve_survives_reopen_before_flush(tmp_path, monkeypatch):
         for minute in range(1, 10):
             upload.enqueue(db, large_replay(minute))
             assert path.stat().st_size <= upload.MIB
+        # Enqueuing the batch already evicted unsent rows. Report that loss once.
+        assert upload.flush(db, None, "") == 1
         assert upload.flush(db, None, "") == 0
         sent.clear()
         upload.enqueue(db, record)
