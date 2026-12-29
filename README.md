@@ -6,6 +6,8 @@ Raspberry Pi 4上で実センサーを読み取り、結果を標準出力また
 
 64ビット版 Raspberry Pi OS と Python 3.13 を用意します。DS18B20 を使う場合は 1-Wire、ADS1115 を使う場合は I2C を有効にします。SEN0598 を使う場合は UART ハードウェアを有効にし、シリアルのログインシェルを無効にして再起動します。CLI は対象デバイスにアクセスできる一般ユーザーで実行します。Raspberry Pi OS の既定のグループは GPIO が `gpio`、I2C が `i2c`、UART が `dialout` です。
 
+設置後は[実測の受信確認](docs/field-receipt.md)を管理端末で実行できます。端末内の送信待ちや起動設定は[Piの点検手順](docs/pi-ready.md)で確認します。
+
 ### Ansibleでセットアップ・更新
 
 管理端末に Python 3.13 と uv を用意します。Raspberry Pi OS Lite（64-bit、Trixie）をインストールしてSSH接続できる状態にしてから、管理端末で実行します。
