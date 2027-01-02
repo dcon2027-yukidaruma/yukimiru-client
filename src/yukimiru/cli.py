@@ -2,7 +2,7 @@ import argparse
 import json
 import sys
 
-from . import upload
+from . import hx711, upload
 from .pi import PiReader
 from .sensors import SENSORS, collect, pin_map
 
@@ -76,7 +76,7 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
         if args.command == "upload":
-            return upload.run(args, read_hardware)
+            return upload.run(args, read_hardware, annotate=hx711.annotate_steps)
         if args.command == "pins":
             mapping = pin_map()
             if args.json:

@@ -143,17 +143,17 @@ def test_gpio_is_closed_on_driver_error(monkeypatch):
     gpio.gpiochip_close.assert_called_once_with(4)
 
 
-def test_hx711_reads_twenty_five_pulses_and_releases_chip(monkeypatch):
+def test_hx711_reads_five_words_with_one_reset_and_releases_chip(monkeypatch):
     gpio = Mock(SET_PULL_UP=32)
     gpio.gpiochip_open.return_value = 4
-    gpio.gpio_read.side_effect = [0, *[int(bit) for bit in f"{0xA55AAA:024b}"], 1]
+    gpio.gpio_read.side_effect = [0, *[int(bit) for bit in f"{0xA55AAA:024b}"], 1] * 5
     monkeypatch.setitem(sys.modules, "lgpio", gpio)
     monkeypatch.setattr(pi, "monotonic_ns", lambda: 0)
     monkeypatch.setattr(pi, "sleep", Mock())
-    assert pi.read_hx711(5, 6) == 0xA55AAA
+    assert pi.read_hx711(5, 6) == pi.Burst((0xA55AAA,) * 5)
     gpio.gpio_claim_input.assert_called_once_with(4, 5, 32)
     gpio.gpio_claim_output.assert_called_once_with(4, 6, 0)
-    assert gpio.gpio_write.call_args_list == [call(4, 6, 1), call(4, 6, 0)] * 26
+    assert gpio.gpio_write.call_args_list == [call(4, 6, 1), call(4, 6, 0)] * 126
     gpio.gpiochip_close.assert_called_once_with(4)
 
 
@@ -176,6 +176,39 @@ def test_hx711_long_clock_and_ready_timeout(monkeypatch):
     monkeypatch.setattr(pi, "monotonic", Mock(side_effect=[0, 3]))
     with pytest.raises(TimeoutError, match="GPIO5"):
         pi.hx711_word(gpio, 4, 5, 6)
+
+
+def test_hx711_retries_low_trailer_and_keeps_five_good_words(monkeypatch):
+    gpio = Mock(SET_PULL_UP=32)
+    # First conversion is stuck low through pulse 25, then five genuine zeros.
+    gpio.gpio_read.side_effect = [0] * 26 + ([0] * 25 + [1]) * 5
+    monkeypatch.setitem(sys.modules, "lgpio", gpio)
+    monkeypatch.setattr(pi, "monotonic_ns", lambda: 0)
+    monkeypatch.setattr(pi, "sleep", Mock())
+    assert pi.read_hx711(5, 6) == pi.Burst((0,) * 5, retries=1)
+    gpio.gpiochip_close.assert_called_once()
+
+
+def test_hx711_stuck_low_and_expired_deadline(monkeypatch):
+    gpio = Mock()
+    gpio.gpio_read.return_value = 0
+    monkeypatch.setattr(pi, "monotonic_ns", lambda: 0)
+    monkeypatch.setattr(pi, "sleep", Mock())
+    with pytest.raises(RuntimeError, match="DOUT"):
+        pi.hx711_word(gpio, 4, 5, 6)
+    with pytest.raises(TimeoutError, match="burst timeout"):
+        pi.hx711_word(gpio, 4, 5, 6, stop_at=0)
+
+
+def test_hx711_late_word_timeout_keeps_partial_diagnostics(monkeypatch):
+    gpio = Mock(SET_PULL_UP=32, error=RuntimeError)
+    monkeypatch.setitem(sys.modules, "lgpio", gpio)
+    monkeypatch.setattr(pi, "sleep", Mock())
+    pulses = Mock(side_effect=[(0xFFFFFF, 1), (7, 0), TimeoutError("missing")])
+    monkeypatch.setattr(pi, "hx711_word", pulses)
+    with pytest.raises(RuntimeError, match=r"partial=\[-1, 7\], completed retries=1"):
+        pi.read_hx711(5, 6)
+    gpio.gpiochip_close.assert_called_once()
 
 
 def test_hc_sr04_uses_echo_timestamps(monkeypatch):

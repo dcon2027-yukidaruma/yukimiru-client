@@ -8,13 +8,15 @@ import subprocess
 import sys
 from collections import deque
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
 import pytest
 
-from yukimiru import cli
+from yukimiru import cli, upload
+from yukimiru.hx711 import Burst, annotate_steps
 
 READING = {"status": "ok", "values": {"distance_cm": 2.0, "echo_ns": 116619}}
 DOCUMENT = {"readings": {"hc_sr04": READING}}
@@ -83,6 +85,32 @@ def client(api, tmp_path, monkeypatch, request):
             ).fetchall()
 
     return invoke, queued
+
+
+def test_burst_history_and_retries_keep_the_same_measurement(api, client):
+    _, requests, statuses = api
+    invoke, queued = client
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    with closing(upload.open_spool(Path(os.environ["YUKIMIRU_SPOOL"]))) as db:
+        for seconds, word in [(0, 0xFFFFFF), (70, 5000), (250, 10000)]:
+            reading = {"status": "ok", "values": Burst((word,) * 5).values("hx711_10kg")}
+            doc = {"readings": {"hx711_10kg": reading}}
+            now = base + timedelta(seconds=seconds)
+            record = upload.normalize_record("roof-01", "measured", doc, now)
+            annotate_steps(record, upload.previous_record(db, record))
+            upload.enqueue(db, record)
+    statuses.extend([201, 503])
+    assert invoke("--flush-only") == 1
+    assert len(queued()) == 2
+    assert invoke("--flush-only") == 0
+    assert not queued()
+    assert requests[1] == requests[2]
+    values = [r[2]["readings"]["hx711_10kg"]["values"] for r in requests]
+    assert [v["counts"] for v in values] == [-1, 5000, 5000, 10000]
+    assert values[1]["burst"]["step"] == 5001
+    assert values[1]["burst"]["step_warning"] == 1
+    assert values[1]["burst"]["warning"] == 0
+    assert "step" not in values[-1]["burst"]
 
 
 def test_recording_upload_replay_file_and_idempotency(api, client, tmp_path):
