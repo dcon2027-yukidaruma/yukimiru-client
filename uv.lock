@@ -1,10 +1,10 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.13.*"
 
 [[package]]
 name = "adafruit-blinka"
-version = "10.5.0"
+version = "10.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "adafruit-circuitpython-typing" },
@@ -15,9 +15,9 @@ dependencies = [
     { name = "pyftdi" },
     { name = "sysv-ipc", marker = "platform_machine != 'mips' and sys_platform == 'linux'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/a0/a8f402d155e3748988a0fa5c9d58306a9096b4e9e791df93b1a83a57ea88/adafruit_blinka-10.5.0.tar.gz", hash = "sha256:2f3fe5974405e20f16d9f854d209d81fe1e4318968161e3dc5a24f4d425be8f7", size = 1100583, upload-time = "2026-12-18T21:13:34.344Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/d4/0830dbe69ff041689d1b8984c0138e0067dbe7027642e3a9bb83632a7bab/adafruit_blinka-10.6.1.tar.gz", hash = "sha256:4037d6e47be3eef0be1cf3612c512bdc39eba458255fbe8d106e40cd8a090075", size = 1107921, upload-time = "2027-01-01T21:36:35.821Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/7b/1fc8778b6e5aeb1df91e32b53d5440da3ef3bb28b2e6ac1e5f97453d7901/adafruit_blinka-10.5.0-py3-none-any.whl", hash = "sha256:045efdc5c08f2d76defc0b1216e8f1fdb7a7e05689ab9e481f5f627a74ccaf93", size = 1100672, upload-time = "2026-12-18T21:13:32.312Z" },
+    { url = "https://files.pythonhosted.org/packages/53/6d/ad14844ee1ae980c46f6682d94a8d8c99b3ae8b15155a1b2c4966c69fa3e/adafruit_blinka-10.6.1-py3-none-any.whl", hash = "sha256:28c8e95c400880499f973b6f3845b8cc5e28156c611e29db23dcda6d7ff7606a", size = 1101530, upload-time = "2027-01-01T21:36:34.219Z" },
 ]
 
 [[package]]
@@ -110,11 +110,11 @@ wheels = [
 
 [[package]]
 name = "adafruit-platformdetect"
-version = "3.91.0"
+version = "3.92.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0b/59/6270fb41aed9aa4b0dcee3304c00db940922ceca48c9c59c7904eed73495/adafruit_platformdetect-3.91.0.tar.gz", hash = "sha256:c9c3a6563d1cc64c33c2a4fb264b10c8752a8073c651d546d7daed0ea040dfe5", size = 55883, upload-time = "2026-11-23T20:14:57.472Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/82/ea37ef7f3982690f987ed186fc9c4151cef0478885c3d9ad6f2df86a224f/adafruit_platformdetect-3.92.0.tar.gz", hash = "sha256:fa47aee0ecdd4265b8f36d3bbc06c135f39d83d396fc6756537adbcd311d9a94", size = 56920, upload-time = "2026-12-30T17:47:25.771Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d5/0f/7b58ffac12c87f09448a43c6dbd516d2e2b98a1038b25f592f3743d429d4/adafruit_platformdetect-3.91.0-py3-none-any.whl", hash = "sha256:aef83ad4925214535d24ce42b3aa56e6ca58df9f8f5f0597c8637128dd113fd2", size = 28397, upload-time = "2026-11-23T20:14:56.584Z" },
+    { url = "https://files.pythonhosted.org/packages/44/45/bb5305893ca77eb3863e591e4f27041282b4d1ce5f03605136cc89d190eb/adafruit_platformdetect-3.92.0-py3-none-any.whl", hash = "sha256:276159b931575d75aa7f98d72b6c86012c89a5acbb99055d36d2abab2448db1b", size = 28735, upload-time = "2026-12-30T17:47:24.837Z" },
 ]
 
 [[package]]
@@ -349,11 +349,11 @@ wheels = [
 
 [[package]]
 name = "pycparser"
-version = "3.12"
+version = "3.13"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6", size = 158785, upload-time = "2026-10-22T13:40:03.56Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/45/6c67c3414e4eab7d2ddb4f426084b57526e9f9795130afedd06ee6f3a316/pycparser-3.13.tar.gz", hash = "sha256:6a1b2214c736bc4a3b63775f12e9294dff7ce84665c25aa1110841aeba0515c3", size = 165199, upload-time = "2027-01-01T12:20:33.306Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl", hash = "sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e", size = 62600, upload-time = "2026-10-22T13:40:02.021Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/88/e9432f1d81b57f103f0e83fe3885d095a3aea1ca4fc361f2411bbf0e3b58/pycparser-3.13-py3-none-any.whl", hash = "sha256:45f3f62c019d9db141bffdf06f487b8c9407ba655e03e2718ef4e7f9b53b71d0", size = 64215, upload-time = "2027-01-01T12:20:32.235Z" },
 ]
 
 [[package]]
