@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from .hx711 import Burst, signed_count
+from .hx711 import HX711_SENSOR_IDS, Burst, signed_count
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,6 @@ SENSORS = {
     "hc_sr04": Sensor("HC-SR04", "GPIO", {"trig": 23, "echo": 24}),
     "am2302": Sensor("AM2302", "GPIO", {"data": 17}),
 }
-
-HX711_SENSOR_IDS = ("hx711_10kg", "hx711_5kg")
 
 HEADER_PINS = {
     2: 3,
@@ -105,7 +103,7 @@ def decode(sensor_id: str, raw: object) -> dict:
         return reading
     if sensor_id in HX711_SENSOR_IDS:
         if isinstance(raw, Burst):
-            return raw.values()
+            return raw.values(sensor_id)
         # Offline readers can still supply one unsigned word.
         return {"counts": signed_count(raw)}
     if sensor_id == "hc_sr04":

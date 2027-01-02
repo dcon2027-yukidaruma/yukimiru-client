@@ -16,7 +16,7 @@ from threading import Thread
 import pytest
 
 from yukimiru import cli, upload
-from yukimiru.hx711 import Burst
+from yukimiru.hx711 import Burst, annotate_steps
 
 READING = {"status": "ok", "values": {"distance_cm": 2.0, "echo_ns": 116619}}
 DOCUMENT = {"readings": {"hc_sr04": READING}}
@@ -93,11 +93,11 @@ def test_burst_history_and_retries_keep_the_same_measurement(api, client):
     base = datetime(2026, 1, 1, tzinfo=UTC)
     with closing(upload.open_spool(Path(os.environ["YUKIMIRU_SPOOL"]))) as db:
         for seconds, word in [(0, 0xFFFFFF), (70, 5000), (250, 10000)]:
-            reading = {"status": "ok", "values": Burst((word,) * 5).values()}
+            reading = {"status": "ok", "values": Burst((word,) * 5).values("hx711_10kg")}
             doc = {"readings": {"hx711_10kg": reading}}
             now = base + timedelta(seconds=seconds)
             record = upload.normalize_record("roof-01", "measured", doc, now)
-            upload.compare_hx711(db, record)
+            annotate_steps(record, upload.previous_record(db, record))
             upload.enqueue(db, record)
     statuses.extend([201, 503])
     assert invoke("--flush-only") == 1

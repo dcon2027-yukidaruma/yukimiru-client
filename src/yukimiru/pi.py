@@ -7,8 +7,8 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from time import monotonic, monotonic_ns, sleep
 
-from .hx711 import SAMPLE_COUNT, Burst, signed_count
-from .sensors import HX711_SENSOR_IDS, SENSORS, SensorError
+from .hx711 import HX711_SENSOR_IDS, SAMPLE_COUNT, Burst, signed_count
+from .sensors import SENSORS, SensorError
 
 MODEL_PATH = Path("/proc/device-tree/model")
 W1_DEVICES = Path("/sys/bus/w1/devices")

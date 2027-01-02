@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from yukimiru import cli, upload
-from yukimiru.hx711 import Burst, signed_count
+from yukimiru.hx711 import Burst, annotate_steps, signed_count, warning_limit
 from yukimiru.sensors import collect, decode
 from yukimiru.upload import normalize_record
 
@@ -49,7 +49,8 @@ def test_warn_at_spread_limit_without_losing_stable_median(spread, warning):
         ((0x7FFFFF, 0x7FFFFE, 0x7FFFFD, 0x7FFFFC, 0x7FFFFB), 8388605),
     ],
 )
-def test_accept_stable_triple_and_flag_outliers_or_a_single_rail(words, median):
+def test_warn_on_configured_spread_or_a_single_rail(words, median, monkeypatch):
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_RANGE_LIMIT", "6000")
     reading = decode("hx711_5kg", Burst(words))
     assert reading["counts"] == median
     assert reading["burst"]["warning"] == 1
@@ -66,19 +67,35 @@ def test_accept_stable_triple_and_flag_outliers_or_a_single_rail(words, median):
         (True, 2, 3, 4, 5),
         (1, 2, 3, 4.0, 5),
         (1, 2, None, 4, 5),
-        (0, 2500, 5000, 7500, 10000),
-        (0x7FFFFF, 0x7FFFFE, 0x7FFFFD, 0, 1),
-        (0x800000, 0x800001, 0x800002, 0, 1),
-        (0x800000,) * 5,
-        (0x7FFFFF,) * 5,
     ],
 )
-def test_reject_incomplete_invalid_or_unstable_burst(words):
+def test_reject_incomplete_or_invalid_burst(words):
     with pytest.raises(ValueError):
         decode("hx711_10kg", Burst(words))
 
 
-def test_unstable_channel_does_not_block_other_readings_or_upload():
+@pytest.mark.parametrize(
+    ("words", "expected", "saturated"),
+    [
+        ((0, 2500, 5000, 7500, 10000), 5000, 0),
+        ((0x7FFFFF, 0x7FFFFE, 0x7FFFFD, 0, 1), 8388605, 1),
+        ((0x800000, 0x800001, 0x800002, 0, 1), -8388606, 1),
+        ((0x800000,) * 5, -8388608, 5),
+        ((0x7FFFFF,) * 5, 8388607, 5),
+    ],
+)
+def test_wide_or_saturated_burst_keeps_all_measurements(words, expected, saturated):
+    values = decode("hx711_10kg", Burst(words))
+    assert values["counts"] == expected
+    burst = values["burst"]
+    assert [burst[f"s{i}"] for i in range(1, 6)] == list(map(signed_count, words))
+    assert burst["saturated"] == saturated
+    assert burst["warning"] == 1
+
+
+def test_unstable_channel_does_not_block_other_readings_or_upload(monkeypatch):
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_RANGE_LIMIT", "1000")
+
     class Reader:
         def read(self, name):
             return {
@@ -93,9 +110,11 @@ def test_unstable_channel_does_not_block_other_readings_or_upload():
     record = normalize_record("roof-01", "measured", {"readings": readings}, now)
     sent = json.loads(json.dumps(record, allow_nan=False))["readings"]
     assert set(sent) == set(keys)
-    assert sent["hx711_10kg"]["status"] == "read_error"
-    assert sent["hx711_10kg"]["error"]
-    assert not sent["hx711_10kg"]["values"]
+    ten = sent["hx711_10kg"]
+    assert ten["status"] == "ok"
+    assert ten["values"]["counts"] == 20000
+    assert ten["values"]["burst"]["warning"] == 1
+    assert ten["values"]["burst"]["s5"] == 45000
     assert sent["ds18b20"]["values"] == {"temperature_c": -0.75}
     load = sent["hx711_5kg"]
     assert load["status"] == "ok"
@@ -115,11 +134,12 @@ def measured(count):
 
 
 @pytest.mark.parametrize(("seconds", "delta"), [(60, -5000), (120, 4999), (121, 8000)])
-def test_step_only_across_adjacent_measured_bursts(tmp_path, seconds, delta):
+def test_step_only_across_adjacent_measured_bursts(tmp_path, seconds, delta, monkeypatch):
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_STEP_LIMIT", "5000")
     now = datetime(2027, 1, 1, tzinfo=UTC)
     current = normalize_record("roof-01", "measured", {"readings": measured(delta)}, now)
     with closing(upload.open_spool(tmp_path / "queue")) as db:
-        upload.compare_hx711(db, current)
+        annotate_steps(current, upload.previous_record(db, current))
         for device, source, age in [
             ("roof-01", "measured", seconds),
             ("other", "measured", 30),
@@ -128,7 +148,7 @@ def test_step_only_across_adjacent_measured_bursts(tmp_path, seconds, delta):
             doc = {"readings": measured(0 if age == seconds else 10000)}
             old = normalize_record(device, source, doc, now - timedelta(seconds=age))
             upload.enqueue(db, old)
-        upload.compare_hx711(db, current)
+        annotate_steps(current, upload.previous_record(db, current))
     values = current["readings"]["hx711_5kg"]["values"]
     assert values["counts"] == delta
     burst = values["burst"]
@@ -154,16 +174,28 @@ def test_never_bridge_failed_or_legacy_reading(tmp_path, old):
     current = normalize_record("roof-01", "measured", {"readings": measured(5000)}, now)
     with closing(upload.open_spool(tmp_path / "queue")) as db:
         for age, reading in [(90, measured(0)), (45, {"hx711_5kg": old})]:
-            payload = json.dumps({"readings": reading}) if old is not None else "invalid"
+            payload = (
+                json.dumps(
+                    {
+                        "device_id": "roof-01",
+                        "source": "measured",
+                        "observed_at": (now - timedelta(seconds=age)).isoformat(),
+                        "readings": reading,
+                    }
+                )
+                if old is not None
+                else "invalid"
+            )
             db.execute(
                 "INSERT INTO pending(device_id,source,observed_at,payload) VALUES(?,?,?,?)",
                 ("roof-01", "measured", (now - timedelta(seconds=age)).isoformat(), payload),
             )
-        upload.compare_hx711(db, current)
+        annotate_steps(current, upload.previous_record(db, current))
     assert "step" not in current["readings"]["hx711_5kg"]["values"]["burst"]
 
 
 def test_bursts_survive_spooling_and_resend_without_recomputing(tmp_path, monkeypatch):
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_STEP_LIMIT", "6000")
     monkeypatch.setenv("YUKIMIRU_SPOOL", str(tmp_path / "queue"))
     monkeypatch.setenv("YUKIMIRU_API_URL", "https://example.test/api/v1/readings")
     monkeypatch.setenv("YUKIMIRU_DEVICE_ID", "roof-01")
@@ -178,9 +210,73 @@ def test_bursts_survive_spooling_and_resend_without_recomputing(tmp_path, monkey
     monkeypatch.setattr(upload, "send", send)
     assert cli.main(["upload"]) == 1
     assert cli.main(["upload"]) == 1
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_STEP_LIMIT", "0")
     assert cli.main(["upload", "--flush-only"]) == 0
     assert sent[0:2] == sent[2:]
     values = json.loads(sent[1])["readings"]["hx711_5kg"]["values"]
     assert values["counts"] == 4500
     assert values["burst"]["step"] == 6500
     assert values["burst"]["step_warning"] == 1
+
+
+@pytest.mark.parametrize("raw", ["-1", "x", "1.1", "16777216", "3" * 5000])
+def test_bad_limit_never_loses_readings(raw, monkeypatch, caplog):
+    monkeypatch.setenv("YUKIMIRU_HX711_10KG_RANGE_LIMIT", raw)
+    result = decode("hx711_10kg", Burst((7,) * 5))
+    assert result["burst"]["range_limit"] == 5000
+    assert result["counts"] == 7
+    assert "Invalid YUKIMIRU_HX711_10KG_RANGE_LIMIT" in caplog.text
+
+
+def test_independent_limits_and_diagnostics(monkeypatch):
+    assert warning_limit("hx711_5kg", "STEP") == 0
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_RANGE_LIMIT", "0")
+    monkeypatch.setenv("YUKIMIRU_HX711_5KG_STEP_LIMIT", "300")
+    monkeypatch.setenv("YUKIMIRU_HX711_10KG_RANGE_LIMIT", "450")
+    monkeypatch.setenv("YUKIMIRU_HX711_10KG_STEP_LIMIT", "301")
+
+    def record(second, n):
+        readings = {
+            name: {"status": "ok", "values": decode(name, Burst((n, n, n, n, n + 450)))}
+            for name in ("hx711_5kg", "hx711_10kg")
+        }
+        return normalize_record(
+            "unit",
+            "measured",
+            {"readings": readings},
+            datetime(2027, 1, 1, 0, 0, second, tzinfo=UTC),
+        )
+
+    previous = record(0, 0)
+    current = record(1, 300)
+    annotate_steps(current, previous)
+    five = current["readings"]["hx711_5kg"]["values"]["burst"]
+    ten = current["readings"]["hx711_10kg"]["values"]["burst"]
+    assert (five["warning"], five["step_warning"], five["step_limit"]) == (0, 1, 300)
+    assert (ten["warning"], ten["step_warning"], ten["step_limit"]) == (1, 0, 301)
+    assert five["step"] == ten["step"] == 300
+    assert five["range"] == ten["range"] == 450
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"observed_at": "bad"},
+        {"readings": []},
+        {"device_id": "other"},
+        {"source": "simulation"},
+        {
+            "readings": {
+                "hx711_5kg": {"status": "ok", "values": {"counts": True, "burst": {}}}
+            }
+        },
+    ],
+)
+def test_ignore_unusable_history(patch):
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    old = normalize_record("unit", "measured", {"readings": measured(0)}, now)
+    current = normalize_record(
+        "unit", "measured", {"readings": measured(7000)}, now + timedelta(seconds=60)
+    )
+    annotate_steps(current, old | patch)
+    assert "step" not in current["readings"]["hx711_5kg"]["values"]["burst"]

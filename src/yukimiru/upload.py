@@ -11,8 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .hx711 import STEP_LIMIT
-from .sensors import HX711_SENSOR_IDS, SENSORS
+from .sensors import SENSORS
 
 STATUSES = {"ok", "disconnected", "read_error", "wiring_error"}
 REJECTED = {400, 409, 413, 415, 422}
@@ -183,55 +182,21 @@ def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
     return db
 
 
-def compare_hx711(db, record):
-    """Flag a step between consecutive good bursts without adjusting either value."""
-    sensors = record["readings"]
-    if record["source"] != "measured" or not any(
-        "burst" in sensors.get(k, {}).get("values", {}) for k in HX711_SENSOR_IDS
-    ):
-        return
+def previous_record(db, record):
+    """Read only the preceding record for this device and source, including failures."""
     row = db.execute(
-        "SELECT observed_at, payload FROM pending "
-        "WHERE device_id=? AND source='measured' AND observed_at < ? "
+        "SELECT payload FROM pending "
+        "WHERE device_id=? AND source=? AND observed_at < ? "
         "ORDER BY observed_at DESC LIMIT 1",
-        (record["device_id"], record["observed_at"]),
+        (record["device_id"], record["source"], record["observed_at"]),
     ).fetchone()
-    if not row:
-        return
+    if row is None:
+        return None
     try:
-        elapsed = datetime.fromisoformat(record["observed_at"]) - datetime.fromisoformat(
-            row[0]
-        )
-        if not 0 < elapsed.total_seconds() <= 120:
-            return
-        previous = json.loads(row[1])["readings"]
-    except (KeyError, TypeError, ValueError):
-        # Old or damaged diagnostics must not prevent storing a new measurement.
-        return
-    if not isinstance(previous, dict):
-        return
-    for name in HX711_SENSOR_IDS:
-        before = previous.get(name, {})
-        current = sensors.get(name, {})
-        if not isinstance(before, dict) or before.get("status") != "ok":
-            continue
-        if current.get("status") != "ok":
-            continue
-        prev = before.get("values", {})
-        values = current["values"]
-        if (
-            not isinstance(prev, dict)
-            or "burst" not in values
-            or "burst" not in prev
-            or type(prev.get("counts")) is not int
-        ):
-            continue
-        step = values["counts"] - prev["counts"]
-        values["burst"].update(
-            step=step,
-            step_seconds=elapsed.total_seconds(),
-            step_warning=int(abs(step) >= STEP_LIMIT),
-        )
+        previous = json.loads(row[0])
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return previous if isinstance(previous, dict) else None
 
 
 def enqueue(db, record):
@@ -339,7 +304,7 @@ def flush(db, parts, token, *, priority_id=None):
     return int(bool(pending or rejected or unsent))
 
 
-def run(args, read_hardware):
+def run(args, read_hardware, *, annotate=None):
     try:
         parts = endpoint(args.api_url)
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", args.device_id):
@@ -359,7 +324,8 @@ def run(args, read_hardware):
                     record = normalize_record(
                         args.device_id, "measured", {"readings": read_hardware(args)}, now
                     )
-                    compare_hx711(db, record)
+                    if annotate is not None:
+                        annotate(record, previous_record(db, record))
                 priority_id = enqueue(db, record)
             return flush(
                 db, parts, os.environ.get("YUKIMIRU_INGEST_TOKEN"), priority_id=priority_id
