@@ -11,7 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .sensors import SENSORS
+from .hx711 import STEP_LIMIT
+from .sensors import HX711_SENSOR_IDS, SENSORS
 
 STATUSES = {"ok", "disconnected", "read_error", "wiring_error"}
 REJECTED = {400, 409, 413, 415, 422}
@@ -182,6 +183,57 @@ def open_spool(path, max_storage_mib=DEFAULT_STORAGE_MIB):
     return db
 
 
+def compare_hx711(db, record):
+    """Flag a step between consecutive good bursts without adjusting either value."""
+    sensors = record["readings"]
+    if record["source"] != "measured" or not any(
+        "burst" in sensors.get(k, {}).get("values", {}) for k in HX711_SENSOR_IDS
+    ):
+        return
+    row = db.execute(
+        "SELECT observed_at, payload FROM pending "
+        "WHERE device_id=? AND source='measured' AND observed_at < ? "
+        "ORDER BY observed_at DESC LIMIT 1",
+        (record["device_id"], record["observed_at"]),
+    ).fetchone()
+    if not row:
+        return
+    try:
+        elapsed = datetime.fromisoformat(record["observed_at"]) - datetime.fromisoformat(
+            row[0]
+        )
+        if not 0 < elapsed.total_seconds() <= 120:
+            return
+        previous = json.loads(row[1])["readings"]
+    except (KeyError, TypeError, ValueError):
+        # Old or damaged diagnostics must not prevent storing a new measurement.
+        return
+    if not isinstance(previous, dict):
+        return
+    for name in HX711_SENSOR_IDS:
+        before = previous.get(name, {})
+        current = sensors.get(name, {})
+        if not isinstance(before, dict) or before.get("status") != "ok":
+            continue
+        if current.get("status") != "ok":
+            continue
+        prev = before.get("values", {})
+        values = current["values"]
+        if (
+            not isinstance(prev, dict)
+            or "burst" not in values
+            or "burst" not in prev
+            or type(prev.get("counts")) is not int
+        ):
+            continue
+        step = values["counts"] - prev["counts"]
+        values["burst"].update(
+            step=step,
+            step_seconds=elapsed.total_seconds(),
+            step_warning=int(abs(step) >= STEP_LIMIT),
+        )
+
+
 def enqueue(db, record):
     key = (record["device_id"], record["source"], record["observed_at"])
     payload = json.dumps(record, sort_keys=True, ensure_ascii=False, allow_nan=False)
@@ -307,6 +359,7 @@ def run(args, read_hardware):
                     record = normalize_record(
                         args.device_id, "measured", {"readings": read_hardware(args)}, now
                     )
+                    compare_hx711(db, record)
                 priority_id = enqueue(db, record)
             return flush(
                 db, parts, os.environ.get("YUKIMIRU_INGEST_TOKEN"), priority_id=priority_id

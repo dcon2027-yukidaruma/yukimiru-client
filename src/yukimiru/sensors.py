@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from .hx711 import Burst, signed_count
+
 
 @dataclass(frozen=True)
 class Sensor:
@@ -102,10 +104,10 @@ def decode(sensor_id: str, raw: object) -> dict:
             reading["distance_mm"] = distance
         return reading
     if sensor_id in HX711_SENSOR_IDS:
-        if type(raw) is not int or not 0 <= raw <= 0xFFFFFF:
-            raise ValueError("HX711 requires an unsigned 24-bit word")
-        signed = raw - 0x1000000 if raw & 0x800000 else raw
-        return {"counts": signed}
+        if isinstance(raw, Burst):
+            return raw.values()
+        # Offline readers can still supply one unsigned word.
+        return {"counts": signed_count(raw)}
     if sensor_id == "hc_sr04":
         if type(raw) is not int or raw <= 0:
             raise ValueError("HC-SR04 requires a positive ECHO duration")

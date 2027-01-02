@@ -7,6 +7,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from time import monotonic, monotonic_ns, sleep
 
+from .hx711 import SAMPLE_COUNT, Burst, signed_count
 from .sensors import HX711_SENSOR_IDS, SENSORS, SensorError
 
 MODEL_PATH = Path("/proc/device-tree/model")
@@ -96,35 +97,60 @@ def hx711_pulse(gpio, handle, data, clock):
     return bit if monotonic_ns() - start <= 50_000 else None
 
 
-def hx711_word(gpio, handle, data, clock):
+def hx711_word(gpio, handle, data, clock, *, stop_at=None):
     for attempt in range(4):
-        deadline = monotonic() + 2
+        now = monotonic()
+        deadline = now + 2
+        if stop_at is not None:
+            if now >= stop_at:
+                raise TimeoutError(f"HX711 burst timeout on GPIO{data}")
+            deadline = min(deadline, stop_at)
         while gpio.gpio_read(handle, data):
             if monotonic() >= deadline:
-                raise TimeoutError(f"HX711 data on GPIO{data} did not go low in 2 seconds")
+                raise TimeoutError(f"HX711 data on GPIO{data} did not go low in time")
             sleep(0.001)
 
         word = 0
         for _ in range(24):
             bit = hx711_pulse(gpio, handle, data, clock)
-            if bit is None:
+            if bit not in (0, 1):
+                failure = "HX711 clock exceeded its high-time limit or invalid bit"
                 break
             word = (word << 1) | bit
         else:
-            # The 25th clock selects channel A, gain 128 for the next reading.
-            if hx711_pulse(gpio, handle, data, clock) is not None:
-                return word
+            # Pulse 25 selects A/128. DOUT must go high, even for a zero reading.
+            end_bit = hx711_pulse(gpio, handle, data, clock)
+            if end_bit == 1:
+                return word, attempt
+            failure = (
+                "HX711 clock exceeded its high-time limit"
+                if end_bit is None
+                else "HX711 DOUT did not return high on pulse 25"
+            )
         if attempt < 3:
             reset_hx711(gpio, handle, clock)
-    raise RuntimeError("HX711 clock exceeded its high-time limit")
+    raise RuntimeError(failure)
 
 
-def read_hx711(data, clock):
-    with gpio_handle() as (gpio, handle):
-        gpio.gpio_claim_input(handle, data, gpio.SET_PULL_UP)
-        gpio.gpio_claim_output(handle, clock, 0)
-        reset_hx711(gpio, handle, clock)
-        return hx711_word(gpio, handle, data, clock)
+def read_hx711(data, clock) -> Burst:
+    words = []
+    retries = 0
+    try:
+        with gpio_handle() as (gpio, handle):
+            gpio.gpio_claim_input(handle, data, gpio.SET_PULL_UP)
+            gpio.gpio_claim_output(handle, clock, 0)
+            reset_hx711(gpio, handle, clock)
+            stop_at = monotonic() + 5
+            for _ in range(SAMPLE_COUNT):
+                word, retried = hx711_word(gpio, handle, data, clock, stop_at=stop_at)
+                words.append(word)
+                retries += retried
+    except (OSError, RuntimeError) as error:
+        partial = [signed_count(w) for w in words]
+        raise RuntimeError(
+            f"{error}; GPIO{data} partial={partial}, completed retries={retries}"
+        ) from error
+    return Burst(tuple(words), retries)
 
 
 def echo_duration(edges, timeout=0.25):
